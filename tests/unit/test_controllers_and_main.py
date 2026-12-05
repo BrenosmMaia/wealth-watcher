@@ -1,0 +1,207 @@
+"""Unit tests for HTTP controllers, FastAPI app factory, lifespan, and SPA fallback."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import HTTPException, UploadFile
+
+from tests.conftest import AsgiClient, make_kinvo_xlsx_bytes, run_coro
+from wealth_watcher import main as main_module
+from wealth_watcher.controllers import (
+    dashboard_controller,
+    import_controller,
+    portfolio_controller,
+    rebalance_controller,
+    settings_controller,
+    transaction_controller,
+)
+from wealth_watcher.models.schemas import (
+    PriceOverridePayload,
+    RebalanceSimulatePayload,
+    SettingsPayload,
+    TargetItem,
+    TargetsPayload,
+    TransactionPayload,
+)
+from wealth_watcher.services import importer_service
+
+pytestmark = pytest.mark.unit
+
+
+def test_all_controller_endpoints_and_http_errors(
+    seeded_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
+) -> None:
+    """Verify all 6 controllers handle happy paths and HTTP 400/404 translations."""
+    assert dashboard_controller.health()["status"] == "ok"
+    assert dashboard_controller.get_dashboard()["summary"]["transactions_count"] == 104
+    assert dashboard_controller.get_income_summary()["total_dividends"] > 0
+
+    assert len(portfolio_controller.get_positions(include_closed=False)["positions"]) == 19
+    assert (
+        portfolio_controller.get_position_detail(product="Bitcoin")["position"]["ticker"] == "BTC"
+    )
+    with pytest.raises(HTTPException) as exc_pos:
+        portfolio_controller.get_position_detail(product="MISSING")
+    assert exc_pos.value.status_code == 404
+
+    assert (
+        portfolio_controller.set_price_override(
+            PriceOverridePayload(product="Bitcoin", price=450000.0)
+        )["status"]
+        == "updated"
+    )
+    assert portfolio_controller.delete_price_override(product="Bitcoin")["status"] == "deleted"
+
+    async def _fake_sync() -> dict[str, Any]:
+        return {"updated_count": 2, "failed_count": 0}
+
+    monkeypatch.setattr(portfolio_controller._market_service, "sync_market_prices", _fake_sync)
+    assert run_coro(portfolio_controller.trigger_price_sync())["updated_count"] == 2
+
+    # Transactions controller CRUD + 404 + CSV export
+    tx_created = transaction_controller.create_transaction(
+        TransactionPayload(
+            date="2026-12-05",
+            product="VALE3 - VALE ON",
+            asset_type="Ação",
+            operation="Aplicação",
+            institution="Nubank",
+            unit_price=60.0,
+            quantity=10,
+        )
+    )
+    tx_id = int(tx_created["id"])
+    assert transaction_controller.list_transactions(search="VALE3")["total"] == 1
+
+    tx_updated = transaction_controller.update_transaction(
+        tx_id,
+        TransactionPayload(
+            date="2026-12-05",
+            product="VALE3 - VALE ON",
+            asset_type="Ação",
+            operation="Aplicação",
+            institution="Nubank",
+            unit_price=62.0,
+            quantity=10,
+        ),
+    )
+    assert tx_updated["unit_price"] == 62.0
+
+    with pytest.raises(HTTPException) as exc_upd:
+        transaction_controller.update_transaction(
+            999999,
+            TransactionPayload(
+                date="2026-12-05",
+                product="VALE3",
+                asset_type="Ação",
+                operation="Aplicação",
+                institution="Nubank",
+            ),
+        )
+    assert exc_upd.value.status_code == 404
+
+    csv_resp = transaction_controller.export_transactions_csv()
+    assert csv_resp.media_type == "text/csv; charset=utf-8"
+
+    assert transaction_controller.delete_transaction(tx_id)["status"] == "deleted"
+    with pytest.raises(HTTPException) as exc_del:
+        transaction_controller.delete_transaction(tx_id)
+    assert exc_del.value.status_code == 404
+
+    # Rebalance & Settings controllers
+    assert rebalance_controller.get_rebalance(new_deposit=1000.0)["new_deposit"] == 1000.0
+    assert (
+        rebalance_controller.simulate_rebalance(RebalanceSimulatePayload(new_deposit=2000.0))[
+            "new_deposit"
+        ]
+        == 2000.0
+    )
+    assert (
+        rebalance_controller.save_rebalance_targets(
+            TargetsPayload(targets=[TargetItem(asset_type="Criptomoeda", target_pct=100.0)])
+        )["target_sum"]
+        == 100.0
+    )
+    assert settings_controller.read_settings()["settings"]["cdi_annual"] == "14.15"
+    assert (
+        settings_controller.write_settings(SettingsPayload(cdi_annual=13.5))["settings"][
+            "cdi_annual"
+        ]
+        == "13.50"
+    )
+
+    # Import controller valid & error cases
+    good_xlsx = make_kinvo_xlsx_bytes(
+        [
+            [
+                "04/12/2026",
+                "Bitcoin",
+                "Criptomoeda",
+                "Aplicação",
+                "BINANCE",
+                "",
+                310000,
+                0.001,
+                0,
+                0,
+                310,
+            ]
+        ]
+    )
+    upload_ok = UploadFile(filename="novo.xlsx", file=io.BytesIO(good_xlsx))
+    assert run_coro(import_controller.import_kinvo_file(upload_ok, mode="merge"))["inserted"] == 1
+
+    upload_bad = UploadFile(filename="bad.txt", file=io.BytesIO(b"nope"))
+    with pytest.raises(HTTPException) as exc_imp:
+        run_coro(import_controller.import_kinvo_file(upload_bad, mode="merge"))
+    assert exc_imp.value.status_code == 400
+
+    assert import_controller.reset_to_default_spreadsheet()["inserted"] == 104
+
+    monkeypatch.setattr(importer_service, "BASE_DIR", tmp_path)
+    with pytest.raises(HTTPException) as exc_reset:
+        import_controller.reset_to_default_spreadsheet()
+    assert exc_reset.value.status_code == 404
+
+
+def test_create_app_lifespan_and_spa_serving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inline_threadpool: None
+) -> None:
+    """Verify lifespan auto-seeding and SPA serving with and without compiled frontend."""
+    db_file = tmp_path / "spa_test.db"
+    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(db_file))
+
+    # 1) With fake dist folder containing assets + index.html + robots.txt
+    fake_dist = tmp_path / "dist"
+    (fake_dist / "assets").mkdir(parents=True)
+    (fake_dist / "index.html").write_text(
+        "<html><body>Wealth Watcher</body></html>", encoding="utf-8"
+    )
+    (fake_dist / "robots.txt").write_text("User-agent: *", encoding="utf-8")
+    monkeypatch.setattr(main_module, "FRONTEND_DIST", fake_dist)
+
+    app_with_dist = main_module.create_app()
+    client = AsgiClient(app_with_dist)
+    events = client.run_lifespan()
+    assert any(e["type"] == "lifespan.startup.complete" for e in events)
+    assert any(e["type"] == "lifespan.shutdown.complete" for e in events)
+
+    assert client.request("GET", "/").status_code == 200
+    assert "Wealth Watcher" in client.request("GET", "/positions").text
+    assert client.request("GET", "/robots.txt").text == "User-agent: *"
+    assert client.request("GET", "/api/does-not-exist").status_code == 404
+
+    # 2) Without compiled frontend dist -> JSON status fallback
+    monkeypatch.setattr(main_module, "FRONTEND_DIST", tmp_path / "missing_dist")
+    app_no_dist = main_module.create_app()
+    no_dist_client = AsgiClient(app_no_dist)
+    fallback = no_dist_client.request("GET", "/")
+    assert fallback.status_code == 200
+    assert "Wealth Watcher API rodando" in fallback.json()["message"]

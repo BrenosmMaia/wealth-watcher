@@ -1,0 +1,312 @@
+"""Unit tests for MarketService external quote fetchers and synchronization."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+import pytest
+
+from tests.conftest import run_coro
+from wealth_watcher.controllers import portfolio_controller
+from wealth_watcher.repositories import PriceRepository, TransactionRepository
+from wealth_watcher.services import market_service
+from wealth_watcher.services.market_service import (
+    MarketService,
+    _fetch_coingecko_brl,
+    _fetch_selic_cdi,
+    _fetch_usd_brl,
+    _fetch_yahoo_price,
+)
+
+pytestmark = pytest.mark.unit
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: Any = None) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> Any:
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+class _FakeAsyncClient:
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+
+    async def __aenter__(self) -> _FakeAsyncClient:
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+    async def get(self, url: str, **_kwargs: Any) -> _FakeResponse:
+        res = self._handler(url)
+        if isinstance(res, Exception):
+            raise res
+        return res
+
+
+def test_individual_fetchers_success_and_error_branches() -> None:
+    """Verify Yahoo, CoinGecko, AwesomeAPI, and BCB fetchers on all success/error paths."""
+    # Yahoo: 200 ok, non-200, and HTTP error
+    client_ok = cast(
+        httpx.AsyncClient,
+        _FakeAsyncClient(
+            lambda _url: _FakeResponse(
+                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 42.5}}]}}
+            )
+        ),
+    )
+    assert run_coro(_fetch_yahoo_price(client_ok, "PETR4.SA")) == 42.5
+
+    client_404 = cast(httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(404)))
+    assert run_coro(_fetch_yahoo_price(client_404, "BAD.SA")) is None
+
+    client_err = cast(
+        httpx.AsyncClient, _FakeAsyncClient(lambda _url: httpx.ConnectError("offline"))
+    )
+    assert run_coro(_fetch_yahoo_price(client_err, "ERR.SA")) is None
+
+    # CoinGecko: empty tickers, 200 ok, non-200, and HTTP error
+    assert run_coro(_fetch_coingecko_brl(client_ok, ["UNKNOWN"])) == {}
+    client_cg = cast(
+        httpx.AsyncClient,
+        _FakeAsyncClient(lambda _url: _FakeResponse(200, {"bitcoin": {"brl": 500000.0}})),
+    )
+    assert run_coro(_fetch_coingecko_brl(client_cg, ["BTC"])) == {"BTC": 500000.0}
+    assert run_coro(_fetch_coingecko_brl(client_404, ["BTC"])) == {}
+    assert run_coro(_fetch_coingecko_brl(client_err, ["BTC"])) == {}
+
+    # USD/BRL: AwesomeAPI 200 ok, fallback to Yahoo on error
+    client_fx = cast(
+        httpx.AsyncClient,
+        _FakeAsyncClient(lambda _url: _FakeResponse(200, {"USDBRL": {"bid": "5.72"}})),
+    )
+    assert run_coro(_fetch_usd_brl(client_fx)) == 5.72
+    assert run_coro(_fetch_usd_brl(client_err)) is None
+
+    # Selic/CDI: 200 ok, out-of-range ignored, and HTTP error
+    client_selic = cast(
+        httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "14.25"}]))
+    )
+    assert run_coro(_fetch_selic_cdi(client_selic)) == 14.15
+    client_selic_bad = cast(
+        httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "99.0"}]))
+    )
+    assert run_coro(_fetch_selic_cdi(client_selic_bad)) is None
+    assert run_coro(_fetch_selic_cdi(client_err)) is None
+
+
+def test_market_service_sync_online_and_offline(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify full MarketService sync with mixed successes, failures, and manual overrides."""
+    tx_repo = TransactionRepository()
+    for prod, atype, price in (
+        ("Bitcoin", "Criptomoeda", 300000.0),
+        ("Ethereum", "Criptomoeda", 15000.0),
+        ("Dólar", "Moeda", 5.60),
+        ("OBTC3 - ORANJEBTC ON", "Ação", 8.0),
+        ("SemTickerAcao", "Ação", 10.0),
+        ("RDB NUBANK (100% CDI)", "Renda Fixa Pós-Fixada", 1000.0),
+    ):
+        tx_repo.create(
+            {
+                "date": "2026-10-01",
+                "product": prod,
+                "asset_type": atype,
+                "operation": "Aplicação",
+                "institution": "Nubank",
+                "unit_price": price,
+                "quantity": 1.0,
+                "total_value": price,
+            }
+        )
+
+    # Set a manual override on Bitcoin that must be preserved during market sync
+    PriceRepository().upsert(
+        product="Bitcoin", price=420000.0, source="manual", updated_at="2026-11-01"
+    )
+
+    def _online_handler(url: str) -> _FakeResponse:
+        if "bcb.gov.br" in url:
+            return _FakeResponse(200, [{"valor": "13.75"}])
+        if "awesomeapi" in url:
+            return _FakeResponse(200, {"USDBRL": {"bid": "5.90"}})
+        if "coingecko" in url:
+            return _FakeResponse(200, {"bitcoin": {"brl": 510000.0}})
+        if "ETH-BRL" in url:
+            return _FakeResponse(
+                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 19000.0}}]}}
+            )
+        if "OBTC3.SA" in url:
+            return _FakeResponse(
+                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 11.25}}]}}
+            )
+        return _FakeResponse(404)
+
+    monkeypatch.setattr(
+        market_service.httpx,
+        "AsyncClient",
+        lambda: _FakeAsyncClient(_online_handler),
+    )
+
+    svc = MarketService()
+    report = run_coro(svc.sync_market_prices())
+    assert report["updated_count"] == 4
+    assert report["failed_count"] == 0
+    assert report["benchmarks"]["cdi_annual"] == 13.65
+    assert report["benchmarks"]["usd_brl"] == 5.9
+
+    prices = PriceRepository().get_all()
+    assert prices["Bitcoin"]["price"] == 420000.0
+    assert prices["Bitcoin"]["source"] == "manual"
+    assert prices["Ethereum"]["price"] == 19000.0
+    assert prices["OBTC3 - ORANJEBTC ON"]["price"] == 11.25
+
+    # Offline fallback scenario: all external calls fail gracefully
+    monkeypatch.setattr(
+        market_service.httpx,
+        "AsyncClient",
+        lambda: _FakeAsyncClient(lambda _url: httpx.ConnectError("network down")),
+    )
+    offline_report = run_coro(svc.sync_market_prices())
+    assert offline_report["updated_count"] == 0
+    assert offline_report["failed_count"] == 4
+
+
+def test_lookup_quote_and_international_equity_sync(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover generic online quote lookup (B3, US/USD, CoinGecko, crypto Yahoo, empty, miss)."""
+    _ = isolated_db
+    tx_repo = TransactionRepository()
+    tx_repo.create(
+        {
+            "date": "2026-10-01",
+            "product": "AAPL - Apple Inc.",
+            "asset_type": "Ação",
+            "operation": "Aplicação",
+            "institution": "Avenue",
+            "unit_price": 1000.0,
+            "quantity": 1.0,
+            "total_value": 1000.0,
+        }
+    )
+
+    routes: dict[str, _FakeResponse] = {
+        "awesomeapi": _FakeResponse(200, {"USDBRL": {"bid": "5.00"}}),
+        "coingecko": _FakeResponse(200, {"bitcoin": {"brl": 500000.0}}),
+        "/AAPL?": _FakeResponse(
+            200,
+            {
+                "chart": {
+                    "result": [
+                        {
+                            "meta": {
+                                "symbol": "AAPL",
+                                "regularMarketPrice": 200.0,
+                                "currency": "USD",
+                                "shortName": "Apple Inc.",
+                                "exchangeName": "NMS",
+                            }
+                        }
+                    ]
+                }
+            },
+        ),
+        "/PETR4.SA?": _FakeResponse(
+            200,
+            {
+                "chart": {
+                    "result": [
+                        {
+                            "meta": {
+                                "symbol": "PETR4.SA",
+                                "regularMarketPrice": 38.5,
+                                "currency": "BRL",
+                                "shortName": "PETROBRAS PN",
+                                "exchangeName": "SAO",
+                            }
+                        }
+                    ]
+                }
+            },
+        ),
+        "/ADA-BRL?": _FakeResponse(
+            200,
+            {
+                "chart": {
+                    "result": [
+                        {
+                            "meta": {
+                                "symbol": "ADA-BRL",
+                                "regularMarketPrice": 4.25,
+                                "currency": "BRL",
+                                "shortName": "Cardano BRL",
+                                "exchangeName": "CCC",
+                            }
+                        }
+                    ]
+                }
+            },
+        ),
+        "/ZERO?": _FakeResponse(200, {"chart": {"result": [{"meta": {"regularMarketPrice": 0}}]}}),
+    }
+
+    def _handler(url: str) -> _FakeResponse:
+        for key, resp in routes.items():
+            if key in url:
+                return resp
+        return _FakeResponse(404)
+
+    fake_client = cast(httpx.AsyncClient, _FakeAsyncClient(_handler))
+    svc = MarketService()
+
+    # Empty symbol
+    assert run_coro(svc.lookup_quote("   ", http_client=fake_client))["found"] is False
+
+    # CoinGecko crypto hit
+    btc = run_coro(svc.lookup_quote("BTC", "Criptomoeda", http_client=fake_client))
+    assert btc["found"] is True
+    assert btc["price_brl"] == 500000.0
+
+    # Unmapped crypto via Yahoo (-BRL)
+    ada = run_coro(svc.lookup_quote("ADA", "Criptomoeda", http_client=fake_client))
+    assert ada["found"] is True
+    assert ada["price_brl"] == 4.25
+
+    # B3 ticker (.SA)
+    petr = run_coro(svc.lookup_quote("PETR4", "Ação", http_client=fake_client))
+    assert petr["found"] is True
+    assert petr["price_brl"] == 38.5
+
+    # US ticker with USD -> BRL conversion
+    aapl = run_coro(svc.lookup_quote("AAPL", "Ação", http_client=fake_client))
+    assert aapl["found"] is True
+    assert aapl["currency"] == "USD"
+    assert aapl["price_brl"] == 1000.0
+
+    # Not found & zero-price response
+    miss = run_coro(svc.lookup_quote("ZZZ999", "Ação", http_client=fake_client))
+    assert miss["found"] is False
+    assert run_coro(svc.lookup_quote("ZERO", "Ação", http_client=fake_client))["found"] is False
+
+    # Default AsyncClient branch + USD equity sync + controller delegation
+    monkeypatch.setattr(
+        market_service.httpx,
+        "AsyncClient",
+        lambda: _FakeAsyncClient(_handler),
+    )
+    sync_report = run_coro(svc.sync_market_prices())
+    assert sync_report["updated_count"] == 1
+    assert sync_report["updated"][0]["price"] == 1000.0
+
+    monkeypatch.setattr(portfolio_controller, "_market_service", svc)
+    ctrl_res = run_coro(portfolio_controller.lookup_market_quote(symbol="PETR4", asset_type="Ação"))
+    assert ctrl_res["found"] is True

@@ -1,0 +1,81 @@
+.PHONY: help install build run dev-web lint format typecheck arch test test-unit test-integration test-e2e check docker-build docker-up docker-down docker-logs
+
+help: ## Show available commands
+	@echo "Wealth Watcher — Available commands:"
+	@echo "  make install           Install Python (uv) and JavaScript (npm) dependencies"
+	@echo "  make build             Build the web frontend for production (web/dist)"
+	@echo "  make run               Start the local server (http://localhost:8000)"
+	@echo "  make dev-web           Start the Vite dev server with hot reload (http://localhost:5173)"
+	@echo "  make format            Format Python (ruff) and web (biome) code"
+	@echo "  make lint              Lint Python (ruff + import-linter) and web (biome)"
+	@echo "  make typecheck         Run Python static type checking with ty"
+	@echo "  make arch              Validate 3-tier architecture contracts with import-linter"
+	@echo "  make test              Run full test pyramid with 100% coverage requirement"
+	@echo "  make test-unit         Run unit tests only (must hit 100% coverage)"
+	@echo "  make test-integration  Run integration tests only"
+	@echo "  make test-e2e          Run end-to-end ASGI tests only"
+	@echo "  make check             Run all CI checks (ruff, import-linter, ty, pytest 100% cov, biome)"
+	@echo "  make docker-build      Build the Docker image"
+	@echo "  make docker-up         Build and start the container via docker compose"
+	@echo "  make docker-down       Stop and remove docker compose containers"
+	@echo "  make docker-logs       Stream container logs"
+
+install: ## Install Python and JavaScript dependencies
+	uv sync
+	npm install --prefix web
+
+build: ## Build the JavaScript web frontend
+	npm run build --prefix web
+
+run: ## Run the application locally (API + compiled web app)
+	uv run uvicorn wealth_watcher.main:app --reload --port 8000
+
+dev-web: ## Start the Vite development server (hot reload)
+	npm run dev --prefix web
+
+format: ## Format Python (ruff) and JavaScript/CSS (biome) code
+	uv run ruff format src tests
+	npm run format --prefix web
+
+lint: ## Lint Python (ruff + import-linter) and web (biome)
+	uv run ruff check src tests
+	uv run lint-imports
+	npm run lint --prefix web
+
+typecheck: ## Run ty type checker on Python sources
+	uv run ty check src tests
+
+arch: ## Validate 3-tier architecture contracts (import-linter)
+	uv run lint-imports
+
+test: ## Run the full test pyramid with 100% coverage
+	uv run pytest -v --cov=wealth_watcher --cov-report=term-missing
+
+test-unit: ## Run unit tests only with 100% coverage
+	uv run pytest -m unit -v --cov=wealth_watcher --cov-report=term-missing
+
+test-integration: ## Run integration tests only
+	uv run pytest -m integration -v
+
+test-e2e: ## Run end-to-end ASGI tests only
+	uv run pytest -m e2e -v
+
+check: ## Run all quality, architecture, type, and test checks
+	uv run ruff format --check src tests
+	uv run ruff check src tests
+	uv run lint-imports
+	uv run ty check src tests
+	uv run pytest -v --cov=wealth_watcher --cov-report=term-missing
+	npm run check --prefix web
+
+docker-build: ## Build the Docker image
+	docker compose build
+
+docker-up: ## Build and start the app with Docker Compose
+	docker compose up -d --build
+
+docker-down: ## Stop and remove Docker Compose containers
+	docker compose down
+
+docker-logs: ## Follow container logs
+	docker compose logs -f

@@ -1,0 +1,28 @@
+services:
+  wealth-watcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wealth-watcher
+    ports:
+      - "8000:8000"
+    environment:
+      WEALTH_WATCHER_DB_PATH: /app/data/wealth_watcher.db
+    volumes:
+      - wealth_watcher_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  wealth_watcher_data:

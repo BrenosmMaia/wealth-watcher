@@ -1,0 +1,412 @@
+import { Activity, Award, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { api } from '../api';
+import { formatPct } from '../utils/format';
+
+const PERIODS = [
+  { id: 'all', label: 'Desde o início' },
+  { id: '12m', label: '12 meses' },
+  { id: 'ytd', label: 'No ano (YTD)' },
+  { id: '6m', label: '6 meses' },
+];
+
+const SERIES_CONFIG = [
+  { key: 'portfolio', label: 'Carteira', color: '#6366f1', width: 2.8 },
+  { key: 'cdi', label: 'CDI', color: '#10b981', width: 2 },
+  { key: 'ipca', label: 'IPCA', color: '#f59e0b', width: 1.8 },
+  { key: 'ibov', label: 'IBOVESPA', color: '#38bdf8', width: 1.8 },
+  { key: 'sp500', label: 'S&P 500', color: '#ec4899', width: 1.8 },
+];
+
+const SOURCE_LABELS = {
+  live: 'Mercado (Yahoo)',
+  configured: 'Taxa configurada',
+  estimated: 'Estimado (offline)',
+};
+
+function formatRatio(value) {
+  if (value === null || value === undefined || Number.isNaN(value)) return '0,00';
+  return Number(value).toFixed(2).replace('.', ',');
+}
+
+export default function PerformanceView({ refreshKey }) {
+  const [period, setPeriod] = useState('all');
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [visibleSeries, setVisibleSeries] = useState({
+    portfolio: true,
+    cdi: true,
+    ipca: true,
+    ibov: true,
+    sp500: true,
+  });
+
+  const loadPerformance = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.getPerformance(period);
+      setData(res);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [period]);
+
+  useEffect(() => {
+    void refreshKey;
+    loadPerformance();
+  }, [loadPerformance, refreshKey]);
+
+  const toggleSeries = (key) => {
+    if (key === 'portfolio') return;
+    setVisibleSeries((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  if (loading && !data) {
+    return (
+      <div
+        className="card"
+        style={{ textAlign: 'center', padding: 64, color: 'var(--text-muted)' }}
+      >
+        Calculando rentabilidade e benchmarks...
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="card" style={{ textAlign: 'center', padding: 48, color: 'var(--negative)' }}>
+        Erro ao carregar rentabilidade: {error}
+      </div>
+    );
+  }
+
+  const metrics = data?.metrics || {};
+  const benchmarks = data?.benchmarks || [];
+  const series = data?.series || [];
+  const monthlyTable = data?.monthly_table || [];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div
+        className="card"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          padding: '14px 20px',
+        }}
+      >
+        <div>
+          <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>Período de Análise</div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+            Retorno ponderado pelo tempo (Modified Dietz) em {data?.months_count || 0} meses
+          </div>
+        </div>
+        <div className="filter-bar">
+          {PERIODS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={`btn btn-sm ${period === p.id ? 'btn-primary' : ''}`}
+              onClick={() => setPeriod(p.id)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-header">
+            <span className="kpi-label">Retorno Acumulado</span>
+            <TrendingUp size={16} color="var(--accent)" />
+          </div>
+          <div
+            className={`kpi-value mono ${metrics.total_return_pct >= 0 ? 'text-pos' : 'text-neg'}`}
+          >
+            {formatPct(metrics.total_return_pct, true)}
+          </div>
+          <div className="kpi-sub">
+            Anualizado (CAGR): <strong>{formatPct(metrics.annualized_return_pct, true)}</strong>
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-header">
+            <span className="kpi-label">% do CDI</span>
+            <Award size={16} color="var(--positive)" />
+          </div>
+          <div className="kpi-value mono">{formatRatio(metrics.pct_of_cdi)}%</div>
+          <div className="kpi-sub">
+            Retorno real (IPCA): <strong>{formatPct(metrics.real_return_pct, true)}</strong>
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-header">
+            <span className="kpi-label">Volatilidade (a.a.)</span>
+            <Activity size={16} color="var(--warning)" />
+          </div>
+          <div className="kpi-value mono">{formatPct(metrics.volatility_annual_pct, false)}</div>
+          <div className="kpi-sub">
+            Beta vs IBOV: <strong>{formatRatio(metrics.beta_ibov)}</strong>
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-header">
+            <span className="kpi-label">Índice de Sharpe</span>
+            <ShieldAlert size={16} color="var(--info)" />
+          </div>
+          <div className="kpi-value mono">{formatRatio(metrics.sharpe_ratio)}</div>
+          <div className="kpi-sub">
+            Sortino: <strong>{formatRatio(metrics.sortino_ratio)}</strong> · Drawdown:{' '}
+            <strong className="text-neg">{formatPct(metrics.max_drawdown_pct, false)}</strong>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 12,
+            marginBottom: 16,
+          }}
+        >
+          <div>
+            <h3 className="card-title">Carteira vs Benchmarks (Retorno Acumulado %)</h3>
+            <p className="card-sub">
+              Clique nos índices para exibir ou ocultar da comparação acumulada
+            </p>
+          </div>
+          <div className="filter-bar">
+            {SERIES_CONFIG.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                className="btn btn-sm"
+                onClick={() => toggleSeries(s.key)}
+                style={{
+                  opacity: visibleSeries[s.key] ? 1 : 0.42,
+                  borderColor: visibleSeries[s.key] ? s.color : undefined,
+                }}
+              >
+                <span className="asset-dot" style={{ background: s.color }} />
+                <span>{s.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {series.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-secondary)' }}>
+            Sem histórico mensal suficiente para exibir o gráfico.
+          </div>
+        ) : (
+          <div style={{ width: '100%', height: 340 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={series} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.14)" />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: '#cbd5e1', fontSize: 11 }}
+                  axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+                />
+                <YAxis
+                  tickFormatter={(v) => `${v}%`}
+                  tick={{ fill: '#cbd5e1', fontSize: 11 }}
+                  axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+                  width={56}
+                />
+                <Tooltip
+                  contentStyle={{
+                    background: 'var(--bg-surface-elevated)',
+                    border: '1px solid var(--border-strong)',
+                    borderRadius: 10,
+                    color: 'var(--text-primary)',
+                  }}
+                  formatter={(value, name) => {
+                    const cfg = SERIES_CONFIG.find((c) => c.key === name);
+                    return [`${Number(value).toFixed(2)}%`, cfg?.label || name];
+                  }}
+                />
+                {SERIES_CONFIG.map(
+                  (s) =>
+                    visibleSeries[s.key] && (
+                      <Line
+                        key={s.key}
+                        type="monotone"
+                        dataKey={s.key}
+                        name={s.key}
+                        stroke={s.color}
+                        strokeWidth={s.width}
+                        dot={false}
+                        activeDot={{ r: 4 }}
+                      />
+                    )
+                )}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </div>
+
+      <div className="grid-2-1">
+        <div className="card">
+          <h3 className="card-title">Comparativo com Benchmarks</h3>
+          <p className="card-sub" style={{ marginBottom: 14 }}>
+            Desempenho acumulado, anualizado e alpha (diferença) da carteira no período
+          </p>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Índice</th>
+                  <th className="num">Acumulado</th>
+                  <th className="num">Anualizado</th>
+                  <th className="num">Carteira vs Índice</th>
+                  <th>Fonte</th>
+                </tr>
+              </thead>
+              <tbody>
+                {benchmarks.map((b) => (
+                  <tr key={b.key}>
+                    <td>
+                      <strong>{b.name}</strong>
+                    </td>
+                    <td className="num">{formatPct(b.total_return_pct, true)}</td>
+                    <td className="num">{formatPct(b.annualized_return_pct, true)}</td>
+                    <td className={`num ${b.alpha_pct >= 0 ? 'text-pos' : 'text-neg'}`}>
+                      <strong>{formatPct(b.alpha_pct, true)}</strong>
+                    </td>
+                    <td>
+                      <span className="badge badge-neutral">
+                        {SOURCE_LABELS[b.source] || b.source}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="card">
+          <h3 className="card-title">Métricas de Risco & Consistência</h3>
+          <p className="card-sub" style={{ marginBottom: 14 }}>
+            Indicadores quantitativos calculados sobre os retornos mensais
+          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: '0.86rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="text-muted">Volatilidade Anualizada</span>
+              <strong className="mono">{formatPct(metrics.volatility_annual_pct, false)}</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="text-muted">Índice de Sharpe (vs CDI)</span>
+              <strong className="mono">{formatRatio(metrics.sharpe_ratio)}</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="text-muted">Índice de Sortino (vs CDI)</span>
+              <strong className="mono">{formatRatio(metrics.sortino_ratio)}</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="text-muted">Máximo Drawdown</span>
+              <strong className="mono text-neg">
+                <TrendingDown size={13} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                {formatPct(metrics.max_drawdown_pct, false)}
+              </strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="text-muted">Beta vs IBOVESPA</span>
+              <strong className="mono">{formatRatio(metrics.beta_ibov)}</strong>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="text-muted">Meses Positivos / Negativos</span>
+              <strong className="mono">
+                <span className="text-pos">{metrics.positive_months || 0}</span> /{' '}
+                <span className="text-neg">{metrics.negative_months || 0}</span>
+              </strong>
+            </div>
+            {metrics.best_month && (
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span className="text-muted">Melhor Mês ({metrics.best_month.label})</span>
+                <strong className="mono text-pos">
+                  {formatPct(metrics.best_month.return_pct, true)}
+                </strong>
+              </div>
+            )}
+            {metrics.worst_month && (
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span className="text-muted">Pior Mês ({metrics.worst_month.label})</span>
+                <strong className="mono text-neg">
+                  {formatPct(metrics.worst_month.return_pct, true)}
+                </strong>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <h3 className="card-title">Rentabilidade Mensal Detalhada</h3>
+        <p className="card-sub" style={{ marginBottom: 14 }}>
+          Retorno mês a mês da carteira frente aos principais benchmarks
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mês</th>
+                <th className="num">Carteira</th>
+                <th className="num">CDI</th>
+                <th className="num">IPCA</th>
+                <th className="num">IBOVESPA</th>
+                <th className="num">S&amp;P 500</th>
+                <th className="num">Excesso vs CDI</th>
+              </tr>
+            </thead>
+            <tbody>
+              {monthlyTable.map((row) => (
+                <tr key={row.month}>
+                  <td>
+                    <strong>{row.label}</strong>
+                  </td>
+                  <td className={`num ${row.portfolio_pct >= 0 ? 'text-pos' : 'text-neg'}`}>
+                    <strong>{formatPct(row.portfolio_pct, true)}</strong>
+                  </td>
+                  <td className="num">{formatPct(row.cdi_pct, true)}</td>
+                  <td className="num">{formatPct(row.ipca_pct, true)}</td>
+                  <td className="num">{formatPct(row.ibov_pct, true)}</td>
+                  <td className="num">{formatPct(row.sp500_pct, true)}</td>
+                  <td className={`num ${row.excess_cdi_pct >= 0 ? 'text-pos' : 'text-neg'}`}>
+                    {formatPct(row.excess_cdi_pct, true)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

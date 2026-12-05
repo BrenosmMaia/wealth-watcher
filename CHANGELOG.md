@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to **Wealth Watcher** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-05
+
+### Added
+
+- **3-Tier Layered Monolith Backend (`src/wealth_watcher/`)**:
+  - FastAPI REST API + SQLite persistence with strict `controllers → services → repositories → models / core` layering enforced by `import-linter`.
+  - Financial engine supporting weighted average cost (`Preço Médio`), FIFO fixed-income lots (`% do CDI` and `% a.a.`), Brazilian Treasury valuation curves (`Tesouro Prefixado LTN`, `Tesouro IPCA+`, `Tesouro Selic`), stock/BDR splits, redemptions with realized P&L, and dividends.
+  - Hierarchical asset classification (`Category › Subcategory`) across `Renda Fixa`, `Renda Variável`, `Fundos`, and `Moedas`.
+  - Kinvo `.xlsx` statement importer with deduplication (`merge` / `replace`) and automatic institution normalization.
+  - Live market quote synchronization (Yahoo Finance, CoinGecko, AwesomeAPI USD/BRL, BCB Selic/CDI) while preserving manual price overrides.
+  - Performance & benchmark analytics (`GET /api/performance`) comparing Modified-Dietz portfolio returns against CDI, IPCA, IBOVESPA, and S&P 500 with CAGR, volatility, Sharpe ratio, Sortino ratio, max drawdown, and beta.
+  - Strict, type-adaptive asset validation and registration (`POST /api/assets/register` and `GET /api/prices/search`) with real-time online ticker verification for exchange/crypto assets, structured Fixed Income and Treasury forms, closed currency allowlist, and CNPJ check-digit validation for investment funds.
+- **React + Vite Web Interface (`web/`)**:
+  - **Visão Geral (Dashboard)**, **Rentabilidade**, **Minha Carteira**, **Lançamentos**, **Rebalanceamento**, **Proventos & Vendas**, and **Importar & Ajustes** views in `pt-BR`.
+  - Unified adaptive asset registration form in both **Novo Lançamento** and **Importar & Ajustes**.
+  - Asset detail drawer, inline manual price editing, privacy mode, and dark/light themes.
+- **Developer Tooling, Quality & Containerization**:
+  - Python tooling with `uv`, Ruff (28 rule families + Google-style docstrings), `ty==1.2.0`, `import-linter`, and `pytest` (unit, integration, and E2E pyramid with 100% coverage enforcement).
+  - Frontend linting and formatting with Biome 2.6.
+  - Multi-stage `Dockerfile`, `docker-compose.yml` with persistent SQLite volume, `Makefile`, `README.md`, and `AGENTS.md`.
