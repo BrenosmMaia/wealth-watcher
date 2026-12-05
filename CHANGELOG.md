@@ -25,3 +25,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Python tooling with `uv`, Ruff (28 rule families + Google-style docstrings), `ty==1.2.0`, `import-linter`, and `pytest` (unit, integration, and E2E pyramid with 100% coverage enforcement).
   - Frontend linting and formatting with Biome 2.6.
   - Multi-stage `Dockerfile`, `docker-compose.yml` with persistent SQLite volume, `Makefile`, `README.md`, and `AGENTS.md`.
+  - GitHub Actions CI workflow (`.github/workflows/ci.yml`) running on PRs and pushes to `main` with Ruff, `import-linter`, `ty`, 100% coverage `pytest`, Biome, Vite build, `npm audit`, `pip-audit`, Snyk Code (SAST), and multi-stage Docker build checks.
