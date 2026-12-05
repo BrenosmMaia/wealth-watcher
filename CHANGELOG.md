@@ -5,6 +5,16 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-05
+
+### Added
+
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) running on PRs and pushes to `main` with PR `CHANGELOG.md` requirement, Ruff, `import-linter`, `ty`, 100% coverage `pytest`, Biome, Vite build, `npm audit`, `pip-audit`, Snyk Code (SAST), and multi-stage Docker build checks.
+
+### Fixed
+
+- Set `GIT_DEFAULT_HASH=sha256` in `.github/workflows/ci.yml` so `actions/checkout` properly initializes and fetches from SHA-256 GitHub repositories.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
@@ -25,4 +35,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Python tooling with `uv`, Ruff (28 rule families + Google-style docstrings), `ty==1.2.0`, `import-linter`, and `pytest` (unit, integration, and E2E pyramid with 100% coverage enforcement).
   - Frontend linting and formatting with Biome 2.6.
   - Multi-stage `Dockerfile`, `docker-compose.yml` with persistent SQLite volume, `Makefile`, `README.md`, and `AGENTS.md`.
-  - GitHub Actions CI workflow (`.github/workflows/ci.yml`) running on PRs and pushes to `main` with Ruff, `import-linter`, `ty`, 100% coverage `pytest`, Biome, Vite build, `npm audit`, `pip-audit`, Snyk Code (SAST), and multi-stage Docker build checks.
