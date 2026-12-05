@@ -14,6 +14,9 @@ permissions:
   contents: read
   security-events: write
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   changelog:
     name: Changelog Check (PR)
