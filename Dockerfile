@@ -23,13 +23,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WEALTH_WATCHER_DB_PATH=/app/data/wealth_watcher.db \
     PATH="/app/.venv/bin:$PATH"
 
-# Unprivileged runtime user (fixed UID/GID so volume ownership is predictable)
-RUN groupadd --system --gid 10001 app \
+# Apply latest Debian security patches and create unprivileged runtime user (fixed UID/GID)
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /app --no-create-home app
 
 COPY pyproject.toml uv.lock ./
 COPY src/ ./src/
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --no-cache
 
 # Copy optional local Kinvo .xlsx spreadsheets if present (README.md ensures COPY never fails)
 COPY README.md *.xlsx ./
