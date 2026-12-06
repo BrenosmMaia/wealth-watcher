@@ -235,3 +235,62 @@ def test_e2e_kinvo_upload_market_sync_and_reset(
     assert reset_resp.status_code == 200
     assert reset_resp.json()["inserted"] == SAMPLE_KINVO_TX_COUNT
     assert client.request("GET", "/api/transactions").json()["total"] == SAMPLE_KINVO_TX_COUNT
+
+
+def test_e2e_security_hardening_boundaries(seeded_db: Path, inline_threadpool: None) -> None:
+    """E2E: Verify path traversal, CSRF, DNS rebinding, CSV injection, and headers."""
+    _ = seeded_db
+    client = AsgiClient(create_app())
+
+    # 1) DNS rebinding blocked on foreign Host header
+    assert (
+        client.request("GET", "/api/dashboard", headers={"host": "attacker.invalid"}).status_code
+        == 400
+    )
+
+    # 2) CSRF blocked on multipart Kinvo upload & bodyless reset-default
+    xlsx_bytes = make_kinvo_xlsx_bytes(
+        [["05/12/2026", "Bitcoin", "Criptomoeda", "Aplicação", "BINANCE", "", 1, 1, 0, 0, 1]]
+    )
+    csrf_upload = client.post_multipart(
+        "/api/import/kinvo",
+        file_field="file",
+        filename="evil.xlsx",
+        file_bytes=xlsx_bytes,
+        fields={"mode": "replace"},
+        headers={"origin": "https://evil.example.com", "sec-fetch-site": "cross-site"},
+        include_csrf=False,
+    )
+    assert csrf_upload.status_code == 403
+    assert (
+        client.request("POST", "/api/import/reset-default", include_csrf=False).status_code == 403
+    )
+
+    # 3) Path traversal never reads files outside web/dist
+    assert client.request("GET", "//etc/passwd").status_code == 404
+    assert client.request("GET", "/../../pyproject.toml").status_code == 404
+
+    # 4) CSV export neutralizes spreadsheet formulas
+    create_resp = client.request(
+        "POST",
+        "/api/transactions",
+        json_body={
+            "date": "2026-12-05",
+            "product": "=SUM(1,1)",
+            "asset_type": "Ação",
+            "operation": "Aplicação",
+            "institution": "Nubank",
+            "unit_price": 10.0,
+            "quantity": 1,
+            "notes": "@HYPERLINK",
+        },
+    )
+    assert create_resp.status_code == 201
+    csv_resp = client.request("GET", "/api/transactions/export")
+    assert csv_resp.status_code == 200
+    assert csv_resp.headers["x-content-type-options"] == "nosniff"
+    csv_text = csv_resp.content.decode("utf-8-sig")
+    assert ";'=SUM(1,1);" in csv_text
+    assert ";'@HYPERLINK" in csv_text
+    # 5) Transaction IDs outside signed 64-bit SQLite integer bounds fail cleanly with 422
+    assert client.request("DELETE", "/api/transactions/99999999999999999999999").status_code == 422

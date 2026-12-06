@@ -202,7 +202,7 @@ def test_lookup_quote_and_international_equity_sync(
     routes: dict[str, _FakeResponse] = {
         "awesomeapi": _FakeResponse(200, {"USDBRL": {"bid": "5.00"}}),
         "coingecko": _FakeResponse(200, {"bitcoin": {"brl": 500000.0}}),
-        "/AAPL?": _FakeResponse(
+        "/AAPL": _FakeResponse(
             200,
             {
                 "chart": {
@@ -220,7 +220,7 @@ def test_lookup_quote_and_international_equity_sync(
                 }
             },
         ),
-        "/PETR4.SA?": _FakeResponse(
+        "/PETR4.SA": _FakeResponse(
             200,
             {
                 "chart": {
@@ -238,7 +238,7 @@ def test_lookup_quote_and_international_equity_sync(
                 }
             },
         ),
-        "/ADA-BRL?": _FakeResponse(
+        "/ADA-BRL": _FakeResponse(
             200,
             {
                 "chart": {
@@ -256,7 +256,7 @@ def test_lookup_quote_and_international_equity_sync(
                 }
             },
         ),
-        "/ZERO?": _FakeResponse(200, {"chart": {"result": [{"meta": {"regularMarketPrice": 0}}]}}),
+        "/ZERO": _FakeResponse(200, {"chart": {"result": [{"meta": {"regularMarketPrice": 0}}]}}),
     }
 
     def _handler(url: str) -> _FakeResponse:
@@ -310,3 +310,47 @@ def test_lookup_quote_and_international_equity_sync(
     monkeypatch.setattr(portfolio_controller, "_market_service", svc)
     ctrl_res = run_coro(portfolio_controller.lookup_market_quote(symbol="PETR4", asset_type="Ação"))
     assert ctrl_res["found"] is True
+
+
+def test_market_service_blocks_url_path_and_query_injection(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify invalid/traversal symbols never trigger upstream Yahoo Finance HTTP calls."""
+    _ = isolated_db
+    called_urls: list[str] = []
+
+    def _recording_handler(url: str) -> _FakeResponse:
+        called_urls.append(url)
+        return _FakeResponse(404)
+
+    recording_client = cast(httpx.AsyncClient, _FakeAsyncClient(_recording_handler))
+    svc = MarketService()
+
+    # Direct fetcher and lookup reject path traversal, query injection, and fragment injection
+    for malicious in ("../../v1/search?q=x#", "PETR4?range=max", "BTC/ETH", "A..B"):
+        assert run_coro(_fetch_yahoo_price(recording_client, malicious)) is None
+        res = run_coro(svc.lookup_quote(malicious, "Ação", http_client=recording_client))
+        assert res["found"] is False
+    assert called_urls == []
+
+    # Crypto sync rejects untrusted stored product names containing URL metacharacters
+    TransactionRepository().create(
+        {
+            "date": "2026-10-01",
+            "product": "../../evil?x=1",
+            "asset_type": "Criptomoeda",
+            "operation": "Aplicação",
+            "institution": "Binance",
+            "unit_price": 100.0,
+            "quantity": 1.0,
+            "total_value": 100.0,
+        }
+    )
+    monkeypatch.setattr(
+        market_service.httpx,
+        "AsyncClient",
+        lambda: _FakeAsyncClient(_recording_handler),
+    )
+    report = run_coro(svc.sync_market_prices())
+    assert report["failed"] == [{"product": "../../evil?x=1", "reason": "Ticker inválido"}]
+    assert not any("evil" in url for url in called_urls)

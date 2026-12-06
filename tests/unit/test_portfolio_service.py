@@ -11,11 +11,13 @@ from wealth_watcher.models.domain import AssetState, Lot, ResourceNotFoundError
 from wealth_watcher.models.schemas import PriceOverridePayload, TargetItem, TargetsPayload
 from wealth_watcher.repositories import TransactionRepository
 from wealth_watcher.services.portfolio_service import (
+    MAX_EVOLUTION_MONTHS,
     PortfolioService,
     _accrue_lots_rate,
     _accrue_treasury_ltn,
     _consume_fifo_lots,
     _estimate_asset_value,
+    _iter_months,
     classify_asset_hierarchy,
     classify_operation,
     extract_ticker,
@@ -39,6 +41,8 @@ def test_parsers_and_display_helpers() -> None:
     assert parse_split_ratio("Desdobramento 1 para 3.00") == 3.0
     assert parse_split_ratio("Sem proporcao") == 1.0
     assert parse_split_ratio("Desdobramento 0 para 3") == 1.0
+    assert parse_split_ratio("Desdobramento 1.2.3 para 2") == 1.0
+    assert parse_split_ratio("Desdobramento 1 para 999999") == 1.0
 
     assert extract_ticker("OBTC3 - ORANJEBTC ON") == "OBTC3"
     assert extract_ticker("Bitcoin") == "BTC"
@@ -57,8 +61,12 @@ def test_parsers_and_display_helpers() -> None:
 
     assert parse_cdi_pct("RDB (103,5% do CDI)") == 103.5
     assert parse_cdi_pct("RDB sem taxa") == 100.0
+    assert parse_cdi_pct("RDB (9999% do CDI)") == 500.0
+    assert parse_cdi_pct("RDB (1.2.3% do CDI)") == 100.0
     assert parse_fixed_annual_rate("CDB Pré (15,28% a.a.)") == 15.28
     assert parse_fixed_annual_rate("CDB Pré sem taxa") == 12.0
+    assert parse_fixed_annual_rate("CDB Pré (9999% a.a.)") == 200.0
+    assert parse_fixed_annual_rate("CDB Pré (1.2.3% a.a.)") == 12.0
     assert parse_maturity_year("Tesouro Prefixado 2028 (LTN)") == 2028
     assert parse_maturity_year("Tesouro Selic") is None
 
@@ -71,6 +79,11 @@ def test_accrual_fifo_and_estimation_edge_cases() -> None:
     over_par_lot = Lot(date=date(2025, 1, 1), quantity=1.0, unit_cost=1050.0, total_cost=1050.0)
 
     assert _accrue_lots_rate([zero_lot, normal_lot], date(2026, 1, 1), 10.0) > 1600.0
+    # Extreme negative rate and huge day span stay real and finite (no complex / OverflowError)
+    extreme_val = _accrue_lots_rate([normal_lot], date(2500, 1, 1), -200.0)
+    assert isinstance(extreme_val, float)
+    assert extreme_val >= 0.0
+    assert len(_iter_months(date(1900, 1, 1), date(2200, 1, 1))) == MAX_EVOLUTION_MONTHS
     # Matured LTN pays face value 1000 per unit
     assert _accrue_treasury_ltn([zero_lot, normal_lot], date(2026, 6, 1), 2026) == 2000.0
     # Pre-maturity LTN with unit_cost >= 1000 falls back to total_cost

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -40,6 +42,14 @@ def test_normalize_institution_and_date_and_numbers() -> None:
     assert normalize_date("01/05/26") == "2026-05-01"
     with pytest.raises(ValueError, match="Formato de data inválido"):
         normalize_date("not-a-date")
+    with pytest.raises(ValueError, match="Formato de data inválido"):
+        normalize_date("9999-99-99")
+    with pytest.raises(ValueError, match="Formato de data inválido"):
+        normalize_date("2025-02-31")
+    with pytest.raises(ValueError, match="intervalo permitido"):
+        normalize_date("1969-12-31")
+    with pytest.raises(ValueError, match="intervalo permitido"):
+        normalize_date(datetime(2101, 1, 1, tzinfo=UTC))
 
     assert parse_number(None) == 0.0
     assert parse_number("") == 0.0
@@ -49,6 +59,10 @@ def test_normalize_institution_and_date_and_numbers() -> None:
     assert parse_number("1,234.56") == 1234.56
     assert parse_number("12,50") == 12.50
     assert parse_number("99.95") == 99.95
+    with pytest.raises(ValueError, match="Valor numérico inválido"):
+        parse_number(float("nan"))
+    with pytest.raises(ValueError, match="Valor numérico inválido"):
+        parse_number("inf")
 
     fp1 = make_fingerprint(
         date="2026-01-01",
@@ -120,7 +134,7 @@ def test_parse_kinvo_xlsx_edge_cases(tmp_path: Path, monkeypatch: pytest.MonkeyP
     fake_wb.sheetnames = []
     fake_wb.active = None
     monkeypatch.setattr(openpyxl, "load_workbook", lambda *_a, **_kw: fake_wb)
-    assert parse_kinvo_xlsx(b"dummy") == []
+    assert parse_kinvo_xlsx(empty_wb) == []
 
 
 def test_find_default_spreadsheet_variants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -191,3 +205,55 @@ def test_importer_service_validation_and_seeding(
     # Empty DB + missing default spreadsheet -> seed returns None
     svc._tx_repo.bulk_import([], mode="replace")
     assert svc.seed_default_if_empty() is None
+
+
+def test_xlsx_security_limits_and_xml_dtd_rejection(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify ZIP size, entry count, decompression bomb, XML DTD, and row-cap protections."""
+    _ = isolated_db
+    svc = ImporterService()
+
+    # 1) Compressed size limit
+    monkeypatch.setattr(importer_service, "MAX_XLSX_BYTES", 10)
+    with pytest.raises(ValidationError, match="limite máximo"):
+        svc.import_kinvo_bytes(filename="big.xlsx", raw_bytes=b"x" * 32)
+    monkeypatch.setattr(importer_service, "MAX_XLSX_BYTES", 10 * 1024 * 1024)
+
+    # 2) Excess ZIP entries
+    many_entries_buf = io.BytesIO()
+    with zipfile.ZipFile(many_entries_buf, "w") as zf:
+        for i in range(5):
+            zf.writestr(f"f{i}.txt", "ok")
+    monkeypatch.setattr(importer_service, "MAX_XLSX_ENTRIES", 3)
+    with pytest.raises(ValidationError, match="entradas internas"):
+        parse_kinvo_xlsx(many_entries_buf.getvalue())
+    monkeypatch.setattr(importer_service, "MAX_XLSX_ENTRIES", 256)
+
+    # 3) Excess uncompressed size (zip bomb protection)
+    bomb_buf = io.BytesIO()
+    with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/sheet1.xml", "A" * 2048)
+    monkeypatch.setattr(importer_service, "MAX_XLSX_UNCOMPRESSED_BYTES", 512)
+    with pytest.raises(ValidationError, match="descompressão"):
+        parse_kinvo_xlsx(bomb_buf.getvalue())
+    monkeypatch.setattr(importer_service, "MAX_XLSX_UNCOMPRESSED_BYTES", 50 * 1024 * 1024)
+
+    # 4) XML DTD / ENTITY rejection (XXE / Billion Laughs protection)
+    dtd_buf = io.BytesIO()
+    with zipfile.ZipFile(dtd_buf, "w") as zf:
+        zf.writestr("xl/workbook.xml", '<?xml version="1.0"?><!DOCTYPE foo><root/>')
+    with pytest.raises(ValidationError, match="DTD/ENTITY"):
+        svc.import_kinvo_bytes(filename="dtd.xlsx", raw_bytes=dtd_buf.getvalue())
+
+    # 5) Row count cap
+    three_rows = make_kinvo_xlsx_bytes(
+        [
+            ["01/12/2026", "Bitcoin", "Criptomoeda", "Aplicação", "BINANCE", "", 1, 1, 0, 0, 1],
+            ["02/12/2026", "Bitcoin", "Criptomoeda", "Aplicação", "BINANCE", "", 1, 1, 0, 0, 1],
+            ["03/12/2026", "Bitcoin", "Criptomoeda", "Aplicação", "BINANCE", "", 1, 1, 0, 0, 1],
+        ]
+    )
+    monkeypatch.setattr(importer_service, "MAX_XLSX_ROWS", 2)
+    with pytest.raises(ValidationError, match="limite máximo de 2 linhas"):
+        parse_kinvo_xlsx(three_rows)

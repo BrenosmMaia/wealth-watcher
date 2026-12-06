@@ -183,6 +183,45 @@ def test_all_controller_endpoints_and_http_errors(
     assert exc_reset.value.status_code == 404
 
 
+def test_controller_input_validation_and_upload_limit(
+    seeded_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
+) -> None:
+    """Verify HTTP 400 invalid date translation and HTTP 413 upload size enforcement."""
+    _ = seeded_db, inline_threadpool
+    with pytest.raises(HTTPException) as exc_create_bad:
+        transaction_controller.create_transaction(
+            TransactionPayload(
+                date="9999-99-99",
+                product="VALE3",
+                asset_type="Ação",
+                operation="Aplicação",
+                institution="Nubank",
+            )
+        )
+    assert exc_create_bad.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc_upd_bad:
+        transaction_controller.update_transaction(
+            1,
+            TransactionPayload(
+                date="2025-02-31",
+                product="VALE3",
+                asset_type="Ação",
+                operation="Aplicação",
+                institution="Nubank",
+            ),
+        )
+    assert exc_upd_bad.value.status_code == 400
+
+    monkeypatch.setattr(import_controller, "MAX_UPLOAD_BYTES", 16)
+    upload_big = UploadFile(filename="big.xlsx", file=io.BytesIO(b"x" * 64))
+    with pytest.raises(HTTPException) as exc_big:
+        run_coro(import_controller.import_kinvo_file(upload_big, mode="merge"))
+    assert exc_big.value.status_code == 413
+
+
 def test_create_app_lifespan_and_spa_serving(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inline_threadpool: None
 ) -> None:
@@ -244,3 +283,131 @@ def test_create_app_rejects_cross_origin_browser_access(
     assert preflight.status_code == 405
     assert "access-control-allow-origin" not in preflight.headers
     assert "access-control-allow-methods" not in preflight.headers
+
+
+def test_security_path_traversal_csrf_host_auth_and_headers(
+    seeded_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
+) -> None:
+    """Verify path traversal blocking, CSRF checks, Host validation, bearer auth, and headers."""
+    _ = seeded_db
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("TOP_SECRET", encoding="utf-8")
+
+    fake_dist = tmp_path / "dist"
+    fake_dist.mkdir()
+    (fake_dist / "index.html").write_text("<html><body>App</body></html>", encoding="utf-8")
+    monkeypatch.setattr(main_module, "FRONTEND_DIST", fake_dist)
+
+    # 1) Path traversal vectors blocked by _resolve_dist_file and HTTP route
+    assert main_module._resolve_dist_file(fake_dist, "bad\x00file") == (None, True)
+    assert main_module._resolve_dist_file(fake_dist, "/etc/passwd") == (None, True)
+    assert main_module._resolve_dist_file(fake_dist, "../secret.txt") == (None, True)
+    assert main_module._resolve_dist_file(fake_dist, "C:/Windows/win.ini") == (None, True)
+
+    # Symlink / resolved-outside-root guard (platform-independent simulation)
+    orig_resolve = Path.resolve
+
+    def _fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "escape.txt":
+            return secret_file.resolve()
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _fake_resolve)
+    assert main_module._resolve_dist_file(fake_dist, "escape.txt") == (None, True)
+    monkeypatch.setattr(Path, "resolve", orig_resolve)
+
+    # OS-level path errors (e.g. ENAMETOOLONG on Linux) return (None, False) cleanly
+    orig_is_file = Path.is_file
+
+    def _raising_is_file(self: Path) -> bool:
+        if self.name == "too_long_name":
+            raise OSError("File name too long")
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", _raising_is_file)
+    assert main_module._resolve_dist_file(fake_dist, "too_long_name") == (None, False)
+    monkeypatch.setattr(Path, "is_file", orig_is_file)
+
+    client = AsgiClient(main_module.create_app())
+
+    # HTTP path traversal attempts return 404 and never leak external files
+    for bad_path in ("//secret.txt", "/../secret.txt", "/%2e%2e/secret.txt", "//api/health"):
+        resp = client.request("GET", bad_path)
+        assert resp.status_code == 404
+        assert "TOP_SECRET" not in resp.text
+
+    # 2) Security headers present & OpenAPI docs disabled by default
+    health = client.request("GET", "/api/health")
+    assert health.status_code == 200
+    assert health.headers["x-content-type-options"] == "nosniff"
+    assert health.headers["x-frame-options"] == "DENY"
+    assert health.headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in health.headers["content-security-policy"]
+    assert "camera=()" in health.headers["permissions-policy"]
+    # OpenAPI JSON is not served when docs are disabled
+    assert client.request("GET", "/openapi.json").text.startswith("<html>")
+
+    # 3) DNS rebinding blocked via TrustedHostMiddleware
+    bad_host = client.request("GET", "/api/health", headers={"host": "evil.example.com"})
+    assert bad_host.status_code == 400
+
+    # 4) CSRF protection blocks cross-site and headerless mutating POSTs (multipart & bodyless)
+    cross_site_reset = client.request(
+        "POST",
+        "/api/import/reset-default",
+        headers={"sec-fetch-site": "cross-site", "origin": "https://evil.example.com"},
+    )
+    assert cross_site_reset.status_code == 403
+
+    bad_origin_post = client.request(
+        "POST",
+        "/api/import/reset-default",
+        headers={"origin": "https://evil.example.com"},
+    )
+    assert bad_origin_post.status_code == 403
+
+    headerless_post = client.request(
+        "POST",
+        "/api/import/reset-default",
+        include_csrf=False,
+    )
+    assert headerless_post.status_code == 403
+
+    same_origin_post = client.request(
+        "POST",
+        "/api/import/reset-default",
+        headers={
+            "sec-fetch-site": "same-origin",
+            "origin": "http://127.0.0.1:8000",
+        },
+    )
+    assert same_origin_post.status_code == 200
+
+
+def test_security_optional_bearer_token_auth(
+    seeded_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
+) -> None:
+    """Verify WEALTH_WATCHER_API_TOKEN protects API routes while leaving /api/health open."""
+    _ = seeded_db, inline_threadpool
+    monkeypatch.setenv("WEALTH_WATCHER_API_TOKEN", "test-secret-token")
+    authed_client = AsgiClient(main_module.create_app())
+    assert authed_client.request("GET", "/api/health").status_code == 200
+
+    no_tok = authed_client.request("GET", "/api/dashboard")
+    assert no_tok.status_code == 401
+    assert no_tok.headers["www-authenticate"] == "Bearer"
+
+    bad_tok = authed_client.request(
+        "GET", "/api/dashboard", headers={"authorization": "Bearer wrong"}
+    )
+    assert bad_tok.status_code == 401
+
+    ok_tok = authed_client.request(
+        "GET", "/api/dashboard", headers={"authorization": "Bearer test-secret-token"}
+    )
+    assert ok_tok.status_code == 200
