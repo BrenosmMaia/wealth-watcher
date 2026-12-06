@@ -12,6 +12,7 @@ from tests.conftest import run_coro
 from wealth_watcher.controllers import dashboard_controller
 from wealth_watcher.services.performance_service import (
     PerformanceService,
+    _annual_pct_to_monthly_rate,
     _compute_max_drawdown,
     _compute_monthly_portfolio_returns,
     _compute_risk_metrics,
@@ -112,6 +113,10 @@ def test_helper_functions_and_edge_cases() -> None:
     assert multi_metrics["negative_months"] == 1
     assert multi_metrics["best_month"]["label"] == "Jan/26"
     assert multi_metrics["worst_month"]["label"] == "Fev/26"
+    # Extreme negative annual rate is clamped so monthly conversion never returns complex
+    clamped = _annual_pct_to_monthly_rate(-200.0)
+    assert isinstance(clamped, float)
+    assert clamped < 0.0
 
 
 @pytest.mark.unit
@@ -132,7 +137,7 @@ def test_fetch_yahoo_monthly_returns_success_and_failures() -> None:
     }
     client = cast(
         httpx.AsyncClient,
-        _FakeAsyncClient({"^BVSP": _FakeResponse(200, payload)}),
+        _FakeAsyncClient({"%5EBVSP": _FakeResponse(200, payload)}),
     )
     live = run_coro(_fetch_yahoo_monthly_returns(client, "^BVSP"))
     assert live == {"2026-03": pytest.approx(0.10)}
@@ -172,7 +177,7 @@ def test_performance_service_live_fallback_and_controller(
     )
     fake_client = cast(
         httpx.AsyncClient,
-        _FakeAsyncClient({"^BVSP": yahoo_ok, "^GSPC": _FakeResponse(500, {})}),
+        _FakeAsyncClient({"%5EBVSP": yahoo_ok, "%5EGSPC": _FakeResponse(500, {})}),
     )
 
     svc = PerformanceService(portfolio_service=cast(Any, _FakePortfolioService(evolution)))

@@ -7,11 +7,29 @@ import io
 from datetime import UTC, datetime
 from typing import Any
 
-from wealth_watcher.models.domain import ResourceNotFoundError
+from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
 from wealth_watcher.models.schemas import TransactionPayload
 from wealth_watcher.repositories import TransactionRepository
 
 from .importer_service import make_fingerprint, normalize_date, normalize_institution
+
+CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_csv_cell(value: object) -> str:
+    """Neutralize spreadsheet formula prefixes to prevent CSV formula injection.
+
+    Args:
+        value: Raw cell value destined for CSV export.
+
+    Returns:
+        String value prefixed with a single quote if it starts with a formula trigger.
+    """
+    text = "" if value is None else str(value)
+    stripped = text.lstrip(" \t\r\n")
+    if text.startswith(CSV_FORMULA_PREFIXES) or stripped.startswith(CSV_FORMULA_PREFIXES):
+        return f"'{text}"
+    return text
 
 
 def _matches_filters(
@@ -118,8 +136,14 @@ class TransactionService:
 
         Returns:
             Newly created transaction record.
+
+        Raises:
+            ValidationError: If the transaction date is invalid or out of range.
         """
-        date_iso = normalize_date(payload.date)
+        try:
+            date_iso = normalize_date(payload.date)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
         institution = normalize_institution(payload.institution)
         product = payload.product.strip()
         total_value = (
@@ -167,9 +191,13 @@ class TransactionService:
             Updated transaction record.
 
         Raises:
+            ValidationError: If the transaction date is invalid or out of range.
             ResourceNotFoundError: If no transaction exists with ``tx_id``.
         """
-        date_iso = normalize_date(payload.date)
+        try:
+            date_iso = normalize_date(payload.date)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
         institution = normalize_institution(payload.institution)
         product = payload.product.strip()
         total_value = (
@@ -240,16 +268,16 @@ class TransactionService:
         for r in rows:
             writer.writerow(
                 [
-                    r["date"],
-                    r["product"],
-                    r["asset_type"],
-                    r["operation"],
-                    r["institution"],
+                    sanitize_csv_cell(r["date"]),
+                    sanitize_csv_cell(r["product"]),
+                    sanitize_csv_cell(r["asset_type"]),
+                    sanitize_csv_cell(r["operation"]),
+                    sanitize_csv_cell(r["institution"]),
                     f"{r['unit_price']:.6f}",
                     f"{r['quantity']:.8f}",
                     f"{r['cost']:.2f}",
                     f"{r['total_value']:.2f}",
-                    r["notes"] or "",
+                    sanitize_csv_cell(r["notes"] or ""),
                 ]
             )
         return buffer.getvalue().encode("utf-8-sig")

@@ -34,8 +34,6 @@ COPY pyproject.toml uv.lock ./
 COPY src/ ./src/
 RUN uv sync --frozen --no-dev --no-cache
 
-# Copy optional local Kinvo .xlsx spreadsheets if present (README.md ensures COPY never fails)
-COPY README.md *.xlsx ./
 COPY --from=web-builder /app/web/dist ./web/dist
 
 RUN mkdir -p /app/data && chown app:app /app/data

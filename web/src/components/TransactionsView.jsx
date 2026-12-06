@@ -83,6 +83,14 @@ export default function TransactionsView({
     }
   };
 
+  const handleExportCsv = async () => {
+    try {
+      await api.exportTransactionsCsv();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  };
+
   return (
     <div className="card">
       <div className="card-header">
@@ -97,13 +105,9 @@ export default function TransactionsView({
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <a
-            href="/api/transactions/export"
-            className="btn btn-sm"
-            style={{ textDecoration: 'none' }}
-          >
+          <button type="button" className="btn btn-sm" onClick={handleExportCsv}>
             <Download size={14} /> Exportar CSV
-          </a>
+          </button>
           <button
             type="button"
             className="btn btn-sm btn-primary"

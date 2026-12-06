@@ -1,0 +1,19 @@
+# OWASP ZAP baseline scan rules for Wealth Watcher (local HTTP container DAST).
+# Format: <rule_id>\t<ACTION>\t[url_regex]
+# Critical security header & passive vulnerability checks fail the CI build:
+10020	FAIL	# Missing Anti-clickjacking Header (X-Frame-Options / frame-ancestors)
+10021	FAIL	# X-Content-Type-Options Header Missing
+10038	FAIL	# Content Security Policy (CSP) Header Not Set
+10023	FAIL	# Information Disclosure - Debug Error Messages
+10024	FAIL	# Information Disclosure - Sensitive Information in URL
+10027	FAIL	# Information Disclosure - Suspicious Comments
+10098	FAIL	# Cross-Domain Misconfiguration (wildcard CORS)
+# Expected/non-applicable notices on plain-HTTP localhost SPA with React inline styles & Google Fonts:
+10016	IGNORE	# Legacy X-XSS-Protection header (deprecated in modern browsers)
+10035	IGNORE	# Strict-Transport-Security Header Not Set (plain HTTP container target)
+10036	IGNORE	# Server Leaks Version Information (uvicorn header on local container)
+10055	INFO	# CSP style-src unsafe-inline (required by React/Recharts inline styles)
+90004	INFO	# Insufficient Site Isolation Against Spectre (COEP incompatible with Google Fonts)
+10049	INFO	# Storable and Cacheable Content
+10096	INFO	# Timestamp Disclosure
+100000	INFO	# Client Error Response Code (expected 404/403 on probed paths)

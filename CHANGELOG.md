@@ -5,6 +5,19 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-06
+
+### Security
+
+- Fixed path traversal / arbitrary file read in the SPA catch-all route (`serve_spa`) by canonicalizing paths with `Path.resolve()`, rejecting absolute/drive/`..`/null-byte paths, and enforcing strict containment inside `FRONTEND_DIST`.
+- Added pure-ASGI `SecurityMiddleware` and `TrustedHostMiddleware` in `create_app()`: blocks cross-origin CSRF on all state-changing routes (including `multipart/form-data` Kinvo uploads and bodyless `POST` endpoints) via Fetch Metadata (`Sec-Fetch-Site`), `Origin` matching, and custom `X-Requested-With` header validation; blocks DNS rebinding via `WEALTH_WATCHER_ALLOWED_HOSTS` (defaulting to localhost/loopback); adds optional bearer-token authentication (`WEALTH_WATCHER_API_TOKEN`) with constant-time comparison and SPA auth prompt; disables `/docs`, `/redoc`, and `/openapi.json` by default (`WEALTH_WATCHER_ENABLE_DOCS`); and injects `Content-Security-Policy` (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy` headers.
+- Mitigated partial SSRF / URL path & query injection in `MarketService` and `PerformanceService` by validating Yahoo Finance tickers against a strict allowlist regex, URL-encoding path segments, passing query parameters via `httpx` `params`, capping synced assets per run, and disabling redirect following.
+- Neutralized CSV formula injection (CWE-1236) in `TransactionService.export_csv_bytes()` by prefixing formula-active cells (`=`, `+`, `-`, `@`, `\t`, `\r`) with a single quote.
+- Hardened Kinvo `.xlsx` uploads against memory/decompression DoS and XML DTD/ENTITY payloads: streaming 10 MB upload cap (HTTP 413), ZIP entry count and 50 MB uncompressed size verification, DTD/ENTITY rejection, `openpyxl` `read_only=True` streaming with a 50,000-row cap, and generic error messages without raw exception leakage.
+- Hardened input validation across Pydantic DTOs (`allow_inf_nan=False`, realistic numeric bounds, string/list length caps), `normalize_date` (strict calendar parsing and `1970-2100` year range), `TransactionService` (`ValidationError` -> HTTP 400), and financial math helpers (strict decimal regexes, clamped accrual rates/days, and capped monthly evolution horizons).
+- Hardened container build and runtime: excluded `*.xlsx` and `.env*` in `.dockerignore`, removed `COPY README.md *.xlsx` from `Dockerfile`, bound `docker-compose.yml` to `127.0.0.1:8000:8000`, and enabled `read_only: true`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `no-new-privileges:true`, and memory/PID limits.
+- Added free-for-private-repo automated security gates in `.github/workflows/security.yml` and `Makefile`: expanded Semgrep CE rulesets (`p/owasp-top-ten`, `p/security-audit`, `p/cwe-top-25`), Trivy IaC/misconfiguration scanning (`trivy config`) for `Dockerfile` and `docker-compose.yml`, OWASP ZAP baseline DAST (`ghcr.io/zaproxy/zaproxy:stable` with `.github/zap/rules.tsv`), and Schemathesis OpenAPI property fuzzing (`not_a_server_error`); also bounded transaction path IDs to SQLite 64-bit integers, made `allocation_targets` replacement idempotent on duplicate asset types, and guarded `OSError` on oversized SPA paths.
+
 ## [0.1.3] - 2026-12-06
 
 ### Removed

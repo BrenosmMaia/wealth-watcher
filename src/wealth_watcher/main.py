@@ -1,18 +1,177 @@
-"""FastAPI application entry point and 3-tier router registration."""
+"""FastAPI application entry point, security middleware, and 3-tier router registration."""
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path, PureWindowsPath
+from urllib.parse import unquote, urlparse
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from wealth_watcher.controllers import ALL_ROUTERS
-from wealth_watcher.core.config import FRONTEND_DIST
+from wealth_watcher.core.config import (
+    FRONTEND_DIST,
+    get_allowed_hosts,
+    get_api_token,
+    is_docs_enabled,
+)
 from wealth_watcher.core.database import init_db
 from wealth_watcher.services import ImporterService
+
+STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+SAFE_FETCH_SITES = frozenset({"same-origin", "none"})
+CSRF_HEADER_NAME = "x-requested-with"
+SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+    (
+        b"content-security-policy",
+        (
+            b"default-src 'self'; "
+            b"script-src 'self'; "
+            b"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            b"font-src 'self' https://fonts.gstatic.com; "
+            b"img-src 'self' data:; "
+            b"connect-src 'self'; "
+            b"base-uri 'self'; "
+            b"form-action 'self'; "
+            b"frame-ancestors 'none'"
+        ),
+    ),
+)
+
+
+def _is_same_origin_request(headers: Headers) -> bool:
+    """Verify Fetch Metadata, Origin header, and custom CSRF header on mutating calls.
+
+    Args:
+        headers: Incoming HTTP request headers.
+
+    Returns:
+        ``True`` if the request satisfies same-origin CSRF checks, ``False`` otherwise.
+    """
+    fetch_site = headers.get("sec-fetch-site", "").strip().lower()
+    if fetch_site and fetch_site not in SAFE_FETCH_SITES:
+        return False
+
+    origin = headers.get("origin", "").strip()
+    host = headers.get("host", "").strip().lower()
+    if origin:
+        parsed = urlparse(origin)
+        if parsed.scheme not in {"http", "https"} or parsed.netloc.lower() != host:
+            return False
+
+    return bool(headers.get(CSRF_HEADER_NAME, "").strip())
+
+
+def _resolve_dist_file(dist_dir: Path, requested_path: str) -> tuple[Path | None, bool]:
+    """Safely resolve a static file inside ``dist_dir`` and flag traversal attempts.
+
+    Args:
+        dist_dir: Compiled frontend root directory.
+        requested_path: Relative URL path captured by the SPA catch-all route.
+
+    Returns:
+        Two-tuple ``(resolved_file_or_none, is_traversal_attempt)``.
+    """
+    if not requested_path:
+        return None, False
+    decoded = unquote(requested_path)
+    rel = Path(decoded)
+    win_rel = PureWindowsPath(decoded)
+    is_unsafe = (
+        "\x00" in requested_path
+        or "\x00" in decoded
+        or requested_path.startswith(("/", "\\"))
+        or decoded.startswith(("/", "\\"))
+        or rel.is_absolute()
+        or bool(rel.drive)
+        or bool(win_rel.drive)
+        or ".." in rel.parts
+        or ".." in win_rel.parts
+    )
+    if is_unsafe:
+        return None, True
+    dist_root = dist_dir.resolve()
+    candidate = (dist_root / rel).resolve()
+    if not candidate.is_relative_to(dist_root):
+        return None, True
+    try:
+        resolved = candidate if candidate.is_file() else None
+    except OSError:
+        resolved = None
+    return resolved, False
+
+
+class SecurityMiddleware:
+    """Pure ASGI middleware enforcing optional bearer auth, CSRF checks, and security headers."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """Initialize the middleware wrapping the downstream ASGI app.
+
+        Args:
+            app: Downstream ASGI application.
+        """
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Process ASGI events, applying HTTP security policies and response headers.
+
+        Args:
+            scope: ASGI connection scope.
+            receive: ASGI receive callable.
+            send: ASGI send callable.
+        """
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        method = str(scope.get("method", "GET")).upper()
+        path = str(scope.get("path", ""))
+
+        async def send_with_security_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                raw_headers = list(message.get("headers", []))
+                existing_keys = {k.lower() for k, _ in raw_headers}
+                for key, value in SECURITY_HEADERS:
+                    if key not in existing_keys:
+                        raw_headers.append((key, value))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        api_token = get_api_token()
+        if api_token and path.startswith("/api/") and path != "/api/health":
+            auth_header = headers.get("authorization", "")
+            prefix = "Bearer "
+            provided = auth_header[len(prefix) :] if auth_header.startswith(prefix) else ""
+            if not provided or not hmac.compare_digest(provided, api_token):
+                resp = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Autenticação necessária"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                await resp(scope, receive, send_with_security_headers)
+                return
+
+        if method in STATE_CHANGING_METHODS and not _is_same_origin_request(headers):
+            resp = JSONResponse(
+                status_code=403,
+                content={"detail": "Requisição bloqueada por política CSRF"},
+            )
+            await resp(scope, receive, send_with_security_headers)
+            return
+
+        await self.app(scope, receive, send_with_security_headers)
 
 
 @asynccontextmanager
@@ -36,15 +195,26 @@ def create_app() -> FastAPI:
     Returns:
         Configured ``FastAPI`` application with all API routers and SPA serving.
     """
+    docs_enabled = is_docs_enabled()
     application = FastAPI(
         title="Wealth Watcher API",
         description="API de acompanhamento de carteira de investimentos (Arquitetura em 3 Camadas)",
         version="1.0.0",
         lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
     )
 
     # No CORS middleware on purpose: the SPA is served same-origin by FastAPI in production and
-    # through the Vite ``/api`` proxy in development, so browsers must block cross-origin callers.
+    # through the Vite ``/api`` proxy in development. SecurityMiddleware enforces CSRF headers,
+    # optional bearer auth, and defensive HTTP headers; TrustedHostMiddleware blocks DNS rebinding.
+    application.add_middleware(SecurityMiddleware)
+    application.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=get_allowed_hosts(),
+    )
+
     for router in ALL_ROUTERS:
         application.include_router(router)
 
@@ -66,14 +236,17 @@ def create_app() -> FastAPI:
             Static asset or ``index.html`` response, or a status message if unbuilt.
 
         Raises:
-            HTTPException: If an unknown ``/api/`` route is requested.
+            HTTPException: If an unknown ``/api/`` route or unsafe path traversal is requested.
         """
-        if full_path.startswith("api/"):
+        normalized_path = full_path.lstrip("/")
+        if normalized_path == "api" or normalized_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Endpoint não encontrado")
+        candidate, is_traversal = _resolve_dist_file(FRONTEND_DIST, full_path)
+        if is_traversal:
+            raise HTTPException(status_code=404, detail="Arquivo não encontrado")
         index_file = FRONTEND_DIST / "index.html"
         if index_file.exists():
-            candidate = FRONTEND_DIST / full_path
-            if full_path and candidate.is_file():
+            if candidate is not None:
                 return FileResponse(str(candidate))
             return FileResponse(str(index_file))
         return {

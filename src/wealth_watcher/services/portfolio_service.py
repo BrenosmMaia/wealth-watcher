@@ -31,6 +31,13 @@ MONTHS_IN_YEAR = 12
 SHORT_NAME_REST_LIMIT = 22
 SHORT_NAME_MAX_LEN = 42
 IPCA_REAL_SPREAD_FACTOR = 1.065
+MIN_SPLIT_RATIO = 1e-4
+MAX_SPLIT_RATIO = 10_000.0
+MAX_CDI_PCT = 500.0
+MIN_FIXED_ANNUAL_RATE = -50.0
+MAX_FIXED_ANNUAL_RATE = 200.0
+MAX_ACCRUAL_DAYS = 36525
+MAX_EVOLUTION_MONTHS = 1200
 BDR_TICKER_OVERRIDES = frozenset({"NASD11", "IVVB11", "SPXI11", "ACWI11", "WRLD11"})
 
 
@@ -126,17 +133,23 @@ def parse_split_ratio(operation: str) -> float:
         operation: Operation description (e.g., ``"Desdobramento 1 para 3.00"``).
 
     Returns:
-        Multiplier ratio ``target / source``, or ``1.0`` when not parseable.
+        Multiplier ratio ``target / source``, or ``1.0`` when not parseable or out of bounds.
     """
     op = (operation or "").strip().lower()
-    match = re.search(r"([\d.,]+)\s+para\s+([\d.,]+)", op)
+    match = re.search(
+        r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s+para\s+(\d+(?:[.,]\d+)?)(?![\d.,])",
+        op,
+    )
     if not match:
         return 1.0
     from_qty = float(match.group(1).replace(",", "."))
     to_qty = float(match.group(2).replace(",", "."))
     if from_qty <= 0 or to_qty <= 0:
         return 1.0
-    return to_qty / from_qty
+    ratio = to_qty / from_qty
+    if not (MIN_SPLIT_RATIO <= ratio <= MAX_SPLIT_RATIO):
+        return 1.0
+    return ratio
 
 
 def extract_ticker(product: str, asset_type: str = "") -> str | None:
@@ -204,11 +217,12 @@ def parse_cdi_pct(product: str) -> float:
         product: Product name (e.g., ``"RDB NUBANK (103,5% do CDI)"``).
 
     Returns:
-        CDI percentage multiplier, defaulting to ``100.0``.
+        Bounded CDI percentage multiplier, defaulting to ``100.0``.
     """
-    match = re.search(r"([\d.,]+)\s*%\s*(?:do\s+)?cdi", product, re.IGNORECASE)
+    match = re.search(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*%\s*(?:do\s+)?cdi", product, re.IGNORECASE)
     if match:
-        return float(match.group(1).replace(",", "."))
+        parsed = float(match.group(1).replace(",", "."))
+        return max(0.0, min(parsed, MAX_CDI_PCT))
     return 100.0
 
 
@@ -219,11 +233,12 @@ def parse_fixed_annual_rate(product: str) -> float:
         product: Product name (e.g., ``"CDB Pré Banco Original (15,28% a.a.)"``).
 
     Returns:
-        Annual interest rate in percent, defaulting to ``12.0``.
+        Bounded annual interest rate in percent, defaulting to ``12.0``.
     """
-    match = re.search(r"([\d.,]+)\s*%\s*a\.?a\.?", product, re.IGNORECASE)
+    match = re.search(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*%\s*a\.?a\.?", product, re.IGNORECASE)
     if match:
-        return float(match.group(1).replace(",", "."))
+        parsed = float(match.group(1).replace(",", "."))
+        return max(MIN_FIXED_ANNUAL_RATE, min(parsed, MAX_FIXED_ANNUAL_RATE))
     return 12.0
 
 
@@ -242,11 +257,11 @@ def parse_maturity_year(product: str) -> int | None:
 
 def _accrue_lots_rate(lots: list[Lot], as_of: date, annual_rate_pct: float) -> float:
     total = 0.0
-    rate = annual_rate_pct / 100.0
+    rate = max(-0.99, min(annual_rate_pct / 100.0, 5.0))
     for lot in lots:
         if lot.quantity <= LOT_EPSILON:
             continue
-        days = max(0, (as_of - lot.date).days)
+        days = min(max(0, (as_of - lot.date).days), MAX_ACCRUAL_DAYS)
         total += lot.total_cost * ((1.0 + rate) ** (days / 365.25))
     return total
 
@@ -735,7 +750,7 @@ def _month_end(year: int, month: int) -> date:
 def _iter_months(start_dt: date, end_dt: date) -> list[tuple[int, int]]:
     months: list[tuple[int, int]] = []
     year, month = start_dt.year, start_dt.month
-    while (year, month) <= (end_dt.year, end_dt.month):
+    while (year, month) <= (end_dt.year, end_dt.month) and len(months) < MAX_EVOLUTION_MONTHS:
         months.append((year, month))
         month += 1
         if month > MONTHS_IN_YEAR:

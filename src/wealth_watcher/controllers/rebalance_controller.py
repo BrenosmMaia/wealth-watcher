@@ -14,7 +14,9 @@ _portfolio_service = PortfolioService()
 
 
 @router.get("")
-def get_rebalance(new_deposit: Annotated[float, Query(ge=0)] = 0.0) -> dict[str, Any]:
+def get_rebalance(
+    new_deposit: Annotated[float, Query(ge=0, le=1e12, allow_inf_nan=False)] = 0.0,
+) -> dict[str, Any]:
     """Compute portfolio rebalancing and optional deposit allocation plan.
 
     Args:

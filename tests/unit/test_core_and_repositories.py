@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from wealth_watcher.core.config import DEFAULT_DB_PATH, get_db_path
+from wealth_watcher.core.config import (
+    DEFAULT_DB_PATH,
+    get_allowed_hosts,
+    get_api_token,
+    get_db_path,
+    is_docs_enabled,
+)
 from wealth_watcher.core.database import init_db
 from wealth_watcher.repositories import (
     PriceRepository,
@@ -29,6 +35,21 @@ def test_config_get_db_path_default_and_custom(
     monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(custom))
     assert get_db_path() == custom
     assert custom.parent.exists()
+
+    monkeypatch.delenv("WEALTH_WATCHER_ALLOWED_HOSTS", raising=False)
+    assert get_allowed_hosts() == ["localhost", "127.0.0.1", "[::1]"]
+    monkeypatch.setenv("WEALTH_WATCHER_ALLOWED_HOSTS", "app.local, 10.0.0.5 ")
+    assert get_allowed_hosts() == ["app.local", "10.0.0.5"]
+
+    monkeypatch.delenv("WEALTH_WATCHER_API_TOKEN", raising=False)
+    assert get_api_token() is None
+    monkeypatch.setenv("WEALTH_WATCHER_API_TOKEN", "  s3cr3t  ")
+    assert get_api_token() == "s3cr3t"
+
+    monkeypatch.delenv("WEALTH_WATCHER_ENABLE_DOCS", raising=False)
+    assert is_docs_enabled() is False
+    monkeypatch.setenv("WEALTH_WATCHER_ENABLE_DOCS", "true")
+    assert is_docs_enabled() is True
 
 
 def test_init_db_is_idempotent(isolated_db: Path) -> None:
@@ -186,8 +207,8 @@ def test_price_target_and_settings_repositories(isolated_db: Path) -> None:
     assert price_repo.get_all() == {}
 
     target_repo = TargetRepository()
-    target_repo.replace_all([("Ação", 60.0), ("Criptomoeda", 40.0)])
-    assert target_repo.get_all() == {"Ação": 60.0, "Criptomoeda": 40.0}
+    target_repo.replace_all([("Ação", 60.0), ("Criptomoeda", 40.0), ("Ação", 55.0)])
+    assert target_repo.get_all() == {"Ação": 55.0, "Criptomoeda": 40.0}
 
     settings_repo = SettingsRepository()
     updated = settings_repo.upsert_many({"cdi_annual": "12.50", "usd_brl": "5.5000"})

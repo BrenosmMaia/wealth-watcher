@@ -121,7 +121,7 @@ def test_register_validated_asset_all_types_and_errors(
     """Cover strict registration for market, fixed income, treasury, currency, fund, and routes."""
     _ = isolated_db
     routes = {
-        "/PETR4.SA?": _FakeResp(
+        "/PETR4.SA": _FakeResp(
             200,
             {
                 "chart": {
@@ -138,7 +138,7 @@ def test_register_validated_asset_all_types_and_errors(
                 }
             },
         ),
-        "/DOGE-BRL?": _FakeResp(
+        "/DOGE-BRL": _FakeResp(
             200,
             {
                 "chart": {
@@ -273,6 +273,20 @@ def test_register_validated_asset_all_types_and_errors(
             "fixed_rate": 100.0,
             "fixed_issuer": "X",
             "maturity_date": "bad-date",
+        },
+        {
+            "fixed_instrument": "CDB",
+            "fixed_indexer": "CDI",
+            "fixed_rate": 5000.0,
+            "fixed_issuer": "X",
+            "maturity_date": "2028-01-01",
+        },
+        {
+            "fixed_instrument": "CDB",
+            "fixed_indexer": "CDI",
+            "fixed_rate": 100.0,
+            "fixed_issuer": "X",
+            "maturity_date": "1900-01-01",
         },
     ):
         with pytest.raises(ValidationError):

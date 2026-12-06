@@ -82,6 +82,9 @@ INSTITUTION_MAP: dict[str, str] = {
 }
 
 
+DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
+
+
 def get_db_path() -> Path:
     """Resolve the active SQLite database path and ensure its parent exists.
 
@@ -92,3 +95,37 @@ def get_db_path() -> Path:
     path = Path(custom) if custom else DEFAULT_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def get_allowed_hosts() -> list[str]:
+    """Resolve allowed HTTP ``Host`` header values to prevent DNS rebinding.
+
+    Returns:
+        List of allowed hostnames from ``WEALTH_WATCHER_ALLOWED_HOSTS`` or localhost defaults.
+    """
+    raw = os.environ.get("WEALTH_WATCHER_ALLOWED_HOSTS", "")
+    parsed = [item.strip() for item in raw.split(",") if item.strip()]
+    return parsed or list(DEFAULT_ALLOWED_HOSTS)
+
+
+def get_api_token() -> str | None:
+    """Resolve the optional API bearer token from ``WEALTH_WATCHER_API_TOKEN``.
+
+    Returns:
+        Configured bearer token string, or ``None`` when authentication is not enabled.
+    """
+    token = os.environ.get("WEALTH_WATCHER_API_TOKEN", "").strip()
+    return token or None
+
+
+def is_docs_enabled() -> bool:
+    """Return whether interactive OpenAPI documentation endpoints are enabled.
+
+    Returns:
+        ``True`` if ``WEALTH_WATCHER_ENABLE_DOCS`` is set to a truthy flag.
+    """
+    return os.environ.get("WEALTH_WATCHER_ENABLE_DOCS", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }

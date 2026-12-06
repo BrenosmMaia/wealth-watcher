@@ -1,6 +1,6 @@
-import { Plus, RefreshCw } from 'lucide-react';
+import { Lock, Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { api } from './api';
+import { api, setStoredApiToken } from './api';
 import AssetDetailDrawer from './components/AssetDetailDrawer';
 import DashboardView from './components/DashboardView';
 import ImportSettingsView from './components/ImportSettingsView';
@@ -29,6 +29,8 @@ export default function App() {
   const [syncingQuotes, setSyncingQuotes] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState(null);
   const [toast, setToast] = useState(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [apiTokenInput, setApiTokenInput] = useState('');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -45,13 +47,26 @@ export default function App() {
   const loadDashboard = useCallback(async () => {
     try {
       const data = await api.getDashboard();
+      setAuthRequired(false);
       setDashboard(data);
     } catch (err) {
-      notify(`Erro ao carregar dados: ${err.message}`, 'error');
+      if (err.status === 401) {
+        setAuthRequired(true);
+      } else {
+        notify(`Erro ao carregar dados: ${err.message}`, 'error');
+      }
     } finally {
       setLoading(false);
     }
   }, [notify]);
+
+  const handleTokenSubmit = async (e) => {
+    e.preventDefault();
+    setStoredApiToken(apiTokenInput);
+    setApiTokenInput('');
+    setLoading(true);
+    await loadDashboard();
+  };
 
   useEffect(() => {
     loadDashboard();
@@ -257,6 +272,41 @@ export default function App() {
           onRefresh={handleRefresh}
           notify={notify}
         />
+      )}
+
+      {authRequired && (
+        <div className="overlay center">
+          <div className="modal" style={{ maxWidth: 420 }}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Lock size={18} />
+                <h2 style={{ fontSize: '1.05rem', fontWeight: 800 }}>Autenticação Necessária</h2>
+              </div>
+            </div>
+            <form onSubmit={handleTokenSubmit}>
+              <div className="modal-body">
+                <div className="form-field">
+                  <label htmlFor="api-token-input">Token de Acesso da API</label>
+                  <input
+                    id="api-token-input"
+                    type="password"
+                    className="input mono"
+                    required
+                    autoComplete="current-password"
+                    placeholder="Informe o token WEALTH_WATCHER_API_TOKEN"
+                    value={apiTokenInput}
+                    onChange={(e) => setApiTokenInput(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="submit" className="btn btn-primary">
+                  Entrar
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {toast && (

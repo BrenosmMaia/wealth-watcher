@@ -75,7 +75,7 @@ ci: ## Run every CI quality gate locally (mirrors .github/workflows/ci.yml)
 check: ci ## Alias for ci
 
 security: ## Run local SAST and workflow audit (subset of .github/workflows/security.yml)
-	uvx semgrep@1.188.0 scan --config p/python --config p/javascript --config p/react --config p/dockerfile --metrics=off --error
+	uvx semgrep@1.188.0 scan --config p/python --config p/javascript --config p/react --config p/dockerfile --config p/owasp-top-ten --config p/security-audit --config p/cwe-top-25 --metrics=off --error
 	uvx zizmor@1.33.1 --offline .github/workflows
 
 docker-build: ## Build the Docker image

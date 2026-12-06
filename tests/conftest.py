@@ -361,6 +361,8 @@ class AsgiClient:
         json_body: Any = None,
         body: bytes = b"",
         headers: dict[str, str] | None = None,
+        include_host: bool = True,
+        include_csrf: bool = True,
     ) -> AsgiResponse:
         """Send an HTTP request through the full FastAPI ASGI stack.
 
@@ -371,11 +373,17 @@ class AsgiClient:
             json_body: Optional JSON-serializable body.
             body: Optional raw request body bytes.
             headers: Optional HTTP headers mapping.
+            include_host: Whether to attach a default ``Host: 127.0.0.1:8000`` header.
+            include_csrf: Whether to attach the default anti-CSRF header on mutating methods.
 
         Returns:
             ``AsgiResponse`` with status, headers, and body.
         """
         req_headers = {k.lower(): v for k, v in (headers or {}).items()}
+        if include_host:
+            req_headers.setdefault("host", "127.0.0.1:8000")
+        if include_csrf and method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+            req_headers.setdefault("x-requested-with", "WealthWatcher")
         payload = body
         if json_body is not None:
             payload = json.dumps(json_body).encode("utf-8")
@@ -429,6 +437,8 @@ class AsgiClient:
         filename: str,
         file_bytes: bytes,
         fields: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+        include_csrf: bool = True,
     ) -> AsgiResponse:
         """Send a ``multipart/form-data`` POST request with a file upload.
 
@@ -438,6 +448,8 @@ class AsgiClient:
             filename: Uploaded filename.
             file_bytes: Binary file contents.
             fields: Optional additional form fields.
+            headers: Optional extra HTTP headers.
+            include_csrf: Whether to include the default anti-CSRF header.
 
         Returns:
             ``AsgiResponse`` produced by FastAPI.
@@ -458,11 +470,15 @@ class AsgiClient:
         )
         parts.append(f"--{boundary}--\r\n".encode())
         body = b"".join(parts)
+        req_headers = {"content-type": f"multipart/form-data; boundary={boundary}"}
+        if headers:
+            req_headers.update(headers)
         return self.request(
             "POST",
             path,
             body=body,
-            headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+            headers=req_headers,
+            include_csrf=include_csrf,
         )
 
 

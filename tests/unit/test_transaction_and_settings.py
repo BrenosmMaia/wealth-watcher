@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
-from wealth_watcher.models.domain import ResourceNotFoundError
+from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
 from wealth_watcher.models.schemas import SettingsPayload, TransactionPayload
 from wealth_watcher.services import SettingsService, TransactionService, importer_service
+from wealth_watcher.services.transaction_service import sanitize_csv_cell
 
 pytestmark = pytest.mark.unit
 
@@ -99,6 +101,49 @@ def test_transaction_service_filters_crud_and_csv(isolated_db: Path) -> None:
     with pytest.raises(ResourceNotFoundError, match="Lançamento não encontrado"):
         svc.delete_transaction(tx1["id"])
 
+    # Invalid dates raise domain ValidationError instead of leaking ValueError
+    with pytest.raises(ValidationError, match="Formato de data inválido"):
+        svc.create_transaction(
+            TransactionPayload(
+                date="2025-02-31",
+                product="BAD",
+                asset_type="Ação",
+                operation="Aplicação",
+                institution="Nubank",
+            )
+        )
+    with pytest.raises(ValidationError, match="intervalo permitido"):
+        svc.update_transaction(
+            1,
+            TransactionPayload(
+                date="0001-01-01",
+                product="BAD",
+                asset_type="Ação",
+                operation="Aplicação",
+                institution="Nubank",
+            ),
+        )
+
+    # CSV formula injection neutralization
+    assert sanitize_csv_cell(None) == ""
+    assert sanitize_csv_cell("PETR4") == "PETR4"
+    for payload in ("=1+1", "+SUM(A1)", "-2+3", "@SUM(1)", "  =HYPERLINK()", "\t=CMD"):
+        assert sanitize_csv_cell(payload).startswith("'")
+
+    svc.create_transaction(
+        TransactionPayload(
+            date="2026-12-02",
+            product="=1+1",
+            asset_type="Ação",
+            operation="Aplicação",
+            institution="Nubank",
+            notes="+FORMULA()",
+        )
+    )
+    sanitized_csv = svc.export_csv_bytes().decode("utf-8-sig")
+    assert ";'=1+1;" in sanitized_csv
+    assert ";'+FORMULA()" in sanitized_csv
+
 
 def test_settings_service_read_and_update(
     isolated_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -123,3 +168,15 @@ def test_settings_service_read_and_update(
 
     monkeypatch.setattr(importer_service, "BASE_DIR", tmp_path)
     assert svc.read_settings()["default_spreadsheet"] is None
+
+    # Out-of-bounds and non-finite settings are rejected by schema validation
+    for bad_kwargs in (
+        {"cdi_annual": -1.0},
+        {"cdi_annual": 150.0},
+        {"ipca_annual": -150.0},
+        {"usd_brl": 0.0},
+        {"cdi_annual": float("nan")},
+        {"usd_brl": float("inf")},
+    ):
+        with pytest.raises(PydanticValidationError):
+            SettingsPayload(**bad_kwargs)

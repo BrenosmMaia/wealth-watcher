@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -33,7 +34,8 @@ def _annual_pct_to_monthly_rate(annual_pct: float) -> float:
     Returns:
         Monthly decimal return rate.
     """
-    return (1.0 + annual_pct / 100.0) ** (1.0 / MONTHS_IN_YEAR) - 1.0
+    base = max(0.01, 1.0 + annual_pct / 100.0)
+    return base ** (1.0 / MONTHS_IN_YEAR) - 1.0
 
 
 def _compute_monthly_portfolio_returns(evolution: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -108,7 +110,7 @@ async def _fetch_yahoo_monthly_returns(
     """
     try:
         resp = await client.get(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}",
             params={"range": "5y", "interval": "1mo"},
             headers=YAHOO_HEADERS,
         )
@@ -123,7 +125,7 @@ async def _fetch_yahoo_monthly_returns(
 
     month_closes: dict[str, float] = {}
     for ts, close in zip(timestamps, closes, strict=False):
-        if close is None or float(close) <= 0:
+        if close is None or not math.isfinite(float(close)) or float(close) <= 0:
             continue
         dt = datetime.fromtimestamp(int(ts), tz=UTC)
         month_closes[dt.strftime("%Y-%m")] = float(close)
@@ -313,7 +315,7 @@ class PerformanceService:
         live_sp500: dict[str, float] = {}
         if filtered:
             if http_client is None:
-                async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=8.0) as client:
                     live_ibov = await _fetch_yahoo_monthly_returns(
                         client, YAHOO_BENCHMARK_SYMBOLS["ibov"]
                     )
