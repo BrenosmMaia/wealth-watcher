@@ -1,5 +1,5 @@
 # Stage 1: Build JavaScript web app
-FROM node:22-alpine AS web-builder
+FROM node:25-alpine AS web-builder
 
 WORKDIR /app/web
 
