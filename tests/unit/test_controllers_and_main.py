@@ -217,3 +217,30 @@ def test_create_app_lifespan_and_spa_serving(
     fallback = no_dist_client.request("GET", "/")
     assert fallback.status_code == 200
     assert "Wealth Watcher API rodando" in fallback.json()["message"]
+
+
+def test_create_app_rejects_cross_origin_browser_access(
+    isolated_db: Path, inline_threadpool: None
+) -> None:
+    """Verify the API never grants CORS access to foreign origins (no wildcard CORS)."""
+    _ = isolated_db
+    client = AsgiClient(main_module.create_app())
+    evil_origin = {"origin": "https://evil.example.com"}
+
+    simple = client.request("GET", "/api/health", headers=evil_origin)
+    assert simple.status_code == 200
+    assert "access-control-allow-origin" not in simple.headers
+    assert "access-control-allow-credentials" not in simple.headers
+
+    preflight = client.request(
+        "OPTIONS",
+        "/api/transactions",
+        headers={
+            **evil_origin,
+            "access-control-request-method": "DELETE",
+            "access-control-request-headers": "content-type",
+        },
+    )
+    assert preflight.status_code == 405
+    assert "access-control-allow-origin" not in preflight.headers
+    assert "access-control-allow-methods" not in preflight.headers
