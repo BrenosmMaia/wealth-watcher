@@ -29,6 +29,9 @@ ALLOWED_CURRENCIES: dict[str, str] = {
 ALLOWED_FUND_CATEGORIES = frozenset({"Ações", "Renda Fixa", "Multimercado"})
 MIN_TREASURY_YEAR = 2024
 MAX_TREASURY_YEAR = 2080
+MAX_FIXED_RATE = 1000.0
+MIN_MATURITY_YEAR = 1970
+MAX_MATURITY_YEAR = 2100
 CNPJ_LENGTH = 14
 CNPJ_REMAINDER_CUTOFF = 2
 
@@ -73,7 +76,7 @@ def _validate_fixed_income(payload: AssetRegistrationPayload) -> tuple[str, str,
     if indexer not in ALLOWED_FIXED_INDEXERS:
         raise ValidationError("Indexador inválido (use CDI, PRE ou IPCA)")
 
-    if payload.fixed_rate is None or payload.fixed_rate <= 0:
+    if payload.fixed_rate is None or payload.fixed_rate <= 0 or payload.fixed_rate > MAX_FIXED_RATE:
         raise ValidationError("Informe uma taxa anual/CDI válida maior que zero")
 
     issuer = payload.fixed_issuer.strip()
@@ -82,9 +85,11 @@ def _validate_fixed_income(payload: AssetRegistrationPayload) -> tuple[str, str,
 
     maturity = payload.maturity_date.strip()
     try:
-        datetime.strptime(maturity, "%Y-%m-%d").replace(tzinfo=UTC)
+        parsed_maturity = datetime.strptime(maturity, "%Y-%m-%d").replace(tzinfo=UTC)
     except ValueError as exc:
         raise ValidationError("Informe uma data de vencimento válida (AAAA-MM-DD)") from exc
+    if not (MIN_MATURITY_YEAR <= parsed_maturity.year <= MAX_MATURITY_YEAR):
+        raise ValidationError("Informe uma data de vencimento dentro do intervalo permitido")
 
     rate_str = _format_rate_br(payload.fixed_rate)
     if indexer == "CDI":

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -19,6 +21,8 @@ HTTP_OK = 200
 MIN_SELIC_RATE = 1.0
 MAX_SELIC_RATE = 40.0
 MIN_SEARCH_QUERY_LEN = 2
+MAX_SEARCH_QUERY_LEN = 64
+MAX_SYNC_ASSETS = 200
 EQUITY_ASSET_TYPES = frozenset({"Ação", "BDR", "FII", "ETF"})
 
 COINGECKO_MAP = {
@@ -32,6 +36,15 @@ COINGECKO_MAP = {
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WealthWatcher/1.0"}
 B3_TICKER_RE = re.compile(r"^[A-Z]{4}\d{1,2}$")
 GENERIC_TICKER_RE = re.compile(r"^([A-Z]{2,6}(?:\.[A-Z]{1,2}|-[A-Z]{3})?)$")
+SAFE_YAHOO_SYMBOL_RE = re.compile(r"^[A-Z0-9^][A-Z0-9.=^-]{0,29}$")
+
+
+def _sanitize_yahoo_symbol(symbol: str) -> str | None:
+    """Validate and normalize a market symbol before building an upstream URL."""
+    cleaned = (symbol or "").strip().upper()
+    if not cleaned or ".." in cleaned or not SAFE_YAHOO_SYMBOL_RE.match(cleaned):
+        return None
+    return cleaned
 
 
 def _extract_generic_ticker(product: str, asset_type: str = "") -> str | None:
@@ -44,25 +57,33 @@ def _extract_generic_ticker(product: str, asset_type: str = "") -> str | None:
 
 
 async def _fetch_yahoo_quote(client: httpx.AsyncClient, symbol: str) -> dict[str, Any] | None:
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=5d"
+    safe_symbol = _sanitize_yahoo_symbol(symbol)
+    if safe_symbol is None:
+        return None
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(safe_symbol, safe='')}"
     try:
-        resp = await client.get(url, headers=YAHOO_HEADERS, timeout=8.0)
+        resp = await client.get(
+            url,
+            params={"interval": "1d", "range": "5d"},
+            headers=YAHOO_HEADERS,
+            timeout=8.0,
+        )
         if resp.status_code != HTTP_OK:
             return None
         data = resp.json()
         meta = data.get("chart", {}).get("result", [{}])[0].get("meta", {})
         price = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")
-        if not price or float(price) <= 0:
+        if not price or not math.isfinite(float(price)) or float(price) <= 0:
             return None
         return {
-            "symbol": str(meta.get("symbol") or symbol),
+            "symbol": str(meta.get("symbol") or safe_symbol),
             "price": float(price),
             "currency": str(meta.get("currency") or "BRL").upper(),
-            "name": str(meta.get("shortName") or meta.get("longName") or symbol),
+            "name": str(meta.get("shortName") or meta.get("longName") or safe_symbol),
             "exchange": str(meta.get("exchangeName") or ""),
         }
     except (httpx.HTTPError, ValueError, KeyError, IndexError):
-        logger.debug("Yahoo Finance quote unavailable for %s", symbol)
+        logger.debug("Yahoo Finance quote unavailable for %s", safe_symbol)
         return None
 
 
@@ -137,9 +158,13 @@ async def _sync_crypto_quotes(
     cg_prices = await _fetch_coingecko_brl(client, tickers)
 
     for pos in crypto_positions:
-        ticker = extract_ticker(pos["product"], pos["asset_type"]) or pos["product"].upper()
+        raw_ticker = extract_ticker(pos["product"], pos["asset_type"]) or pos["product"].upper()
+        ticker = _sanitize_yahoo_symbol(raw_ticker)
+        if ticker is None:
+            failed.append({"product": pos["product"], "reason": "Ticker inválido"})
+            continue
         price = cg_prices.get(ticker) or await _fetch_yahoo_price(client, f"{ticker}-BRL")
-        if price is not None and price > 0:
+        if price is not None and math.isfinite(price) and price > 0:
             updated.append({"product": pos["product"], "ticker": ticker, "price": price})
         else:
             failed.append({"product": pos["product"], "reason": "Cotação indisponível"})
@@ -208,7 +233,7 @@ class MarketService:
             Sync report with updated quotes, failures, benchmarks, and timestamp.
         """
         portfolio = self._portfolio_service.compute_portfolio()
-        open_positions = [p for p in portfolio["positions"] if p["is_open"]]
+        open_positions = [p for p in portfolio["positions"] if p["is_open"]][:MAX_SYNC_ASSETS]
         now_iso = datetime.now(tz=UTC).isoformat()
         benchmarks: dict[str, float] = {}
 
@@ -258,8 +283,8 @@ class MarketService:
         Returns:
             Dictionary describing whether a quote was found and its BRL/native prices.
         """
-        cleaned = (symbol or "").strip().split(" - ")[0].strip().upper()
-        if not cleaned:
+        cleaned = _sanitize_yahoo_symbol((symbol or "").strip().split(" - ")[0])
+        if cleaned is None:
             return {"found": False, "symbol": "", "message": "Informe um ticker ou símbolo válido"}
 
         settings = self._settings_repo.get_all()
@@ -340,7 +365,7 @@ class MarketService:
         Returns:
             List of matching market symbol dictionaries.
         """
-        cleaned = (query or "").strip()
+        cleaned = (query or "").strip()[:MAX_SEARCH_QUERY_LEN]
         if len(cleaned) < MIN_SEARCH_QUERY_LEN:
             return []
 

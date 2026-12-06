@@ -28,6 +28,9 @@ class TargetRepository:
             conn.execute("DELETE FROM allocation_targets")
             for asset_type, target_pct in targets:
                 conn.execute(
-                    "INSERT INTO allocation_targets (asset_type, target_pct) VALUES (?, ?)",
+                    """
+                    INSERT OR REPLACE INTO allocation_targets (asset_type, target_pct)
+                    VALUES (?, ?)
+                    """,
                     (asset_type, target_pct),
                 )

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
 
-from wealth_watcher.models.domain import ResourceNotFoundError
+from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
 from wealth_watcher.models.schemas import TransactionPayload
 from wealth_watcher.services import TransactionService
 
+MAX_SQLITE_INT = (1 << 63) - 1
 router = APIRouter(prefix="/api/transactions", tags=["Transactions"])
 _transaction_service = TransactionService()
 
@@ -60,12 +61,21 @@ def create_transaction(payload: TransactionPayload) -> dict[str, Any]:
 
     Returns:
         Newly created transaction record.
+
+    Raises:
+        HTTPException: If the transaction payload fails domain validation.
     """
-    return _transaction_service.create_transaction(payload)
+    try:
+        return _transaction_service.create_transaction(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.put("/{tx_id}")
-def update_transaction(tx_id: int, payload: TransactionPayload) -> dict[str, Any]:
+def update_transaction(
+    tx_id: Annotated[int, Path(ge=1, le=MAX_SQLITE_INT)],
+    payload: TransactionPayload,
+) -> dict[str, Any]:
     """Update an existing transaction by ID.
 
     Args:
@@ -76,16 +86,20 @@ def update_transaction(tx_id: int, payload: TransactionPayload) -> dict[str, Any
         Updated transaction record.
 
     Raises:
-        HTTPException: If the transaction ID does not exist.
+        HTTPException: If the transaction ID does not exist or payload is invalid.
     """
     try:
         return _transaction_service.update_transaction(tx_id, payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ResourceNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.delete("/{tx_id}")
-def delete_transaction(tx_id: int) -> dict[str, Any]:
+def delete_transaction(
+    tx_id: Annotated[int, Path(ge=1, le=MAX_SQLITE_INT)],
+) -> dict[str, Any]:
     """Delete a transaction by ID.
 
     Args:
