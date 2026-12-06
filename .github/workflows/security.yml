@@ -39,13 +39,16 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Semgrep scan (Python, JavaScript, React, Dockerfile)
+      - name: Semgrep scan (Python, JavaScript, React, Dockerfile, OWASP & CWE)
         run: >-
           uvx semgrep@1.188.0 scan
           --config p/python
           --config p/javascript
           --config p/react
           --config p/dockerfile
+          --config p/owasp-top-ten
+          --config p/security-audit
+          --config p/cwe-top-25
           --metrics=off
           --error
 
@@ -132,6 +135,13 @@ jobs:
           echo "${TRIVY_SHA256}  ${archive}" | sha256sum --check --strict
           tar -xzf "$archive" trivy
 
+      - name: Scan Dockerfile and docker-compose.yml for misconfigurations (Trivy)
+        run: >-
+          "$RUNNER_TEMP/trivy" config
+          --severity HIGH,CRITICAL
+          --exit-code 1
+          .
+
       - name: Build Docker image
         run: docker build -t wealth-watcher:security .
 
@@ -143,3 +153,91 @@ jobs:
           --ignore-unfixed
           --exit-code 1
           wealth-watcher:security
+
+  dast:
+    name: DAST Baseline Scan (OWASP ZAP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and start application container
+        run: |
+          docker build -t wealth-watcher:dast .
+          docker run -d --name ww-dast \
+            -p 127.0.0.1:8000:8000 \
+            --read-only \
+            --tmpfs /tmp \
+            --tmpfs /app/data:uid=10001,gid=10001 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            wealth-watcher:dast
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs ww-dast
+          exit 1
+
+      - name: Run OWASP ZAP baseline scan
+        run: |
+          docker run --rm --network host \
+            -v "$PWD/.github/zap:/zap/wrk/:ro" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py \
+            -t http://127.0.0.1:8000 \
+            -c rules.tsv \
+            -I
+
+      - name: Stop and remove application container
+        if: always()
+        run: docker rm -f ww-dast || true
+
+  fuzz:
+    name: OpenAPI Property Fuzzing (Schemathesis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12 and install project
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-dev
+
+      - name: Fuzz local FastAPI endpoints against 5xx server errors
+        env:
+          WEALTH_WATCHER_DB_PATH: ${{ runner.temp }}/fuzz.db
+          WEALTH_WATCHER_ENABLE_DOCS: "true"
+        run: |
+          uv run uvicorn wealth_watcher.main:app --host 127.0.0.1 --port 8000 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          uvx schemathesis run http://127.0.0.1:8000/openapi.json \
+            --checks not_a_server_error \
+            --max-examples 15 \
+            --header "X-Requested-With: WealthWatcher" \
+            --exclude-path-regex "^/api/(prices/(sync|lookup|search)|performance|assets/register)$"

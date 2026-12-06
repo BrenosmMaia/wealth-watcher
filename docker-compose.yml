@@ -5,11 +5,22 @@ services:
       dockerfile: Dockerfile
     container_name: wealth-watcher
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       WEALTH_WATCHER_DB_PATH: /app/data/wealth_watcher.db
+      WEALTH_WATCHER_ALLOWED_HOSTS: ${WEALTH_WATCHER_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}
+      WEALTH_WATCHER_API_TOKEN: ${WEALTH_WATCHER_API_TOKEN:-}
     volumes:
       - wealth_watcher_data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
     healthcheck:
       test:
         [
