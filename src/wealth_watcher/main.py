@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote, urlparse
 
 from fastapi import FastAPI, HTTPException
@@ -87,6 +87,7 @@ def _resolve_dist_file(dist_dir: Path, requested_path: str) -> tuple[Path | None
         return None, False
     decoded = unquote(requested_path)
     rel = Path(decoded)
+    win_rel = PureWindowsPath(decoded)
     is_unsafe = (
         "\x00" in requested_path
         or "\x00" in decoded
@@ -94,7 +95,9 @@ def _resolve_dist_file(dist_dir: Path, requested_path: str) -> tuple[Path | None
         or decoded.startswith(("/", "\\"))
         or rel.is_absolute()
         or bool(rel.drive)
+        or bool(win_rel.drive)
         or ".." in rel.parts
+        or ".." in win_rel.parts
     )
     if is_unsafe:
         return None, True
