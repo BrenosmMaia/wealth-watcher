@@ -241,11 +241,11 @@ def create_app() -> FastAPI:
         normalized_path = full_path.lstrip("/")
         if normalized_path == "api" or normalized_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Endpoint não encontrado")
+        candidate, is_traversal = _resolve_dist_file(FRONTEND_DIST, full_path)
+        if is_traversal:
+            raise HTTPException(status_code=404, detail="Arquivo não encontrado")
         index_file = FRONTEND_DIST / "index.html"
         if index_file.exists():
-            candidate, is_traversal = _resolve_dist_file(FRONTEND_DIST, full_path)
-            if is_traversal:
-                raise HTTPException(status_code=404, detail="Arquivo não encontrado")
             if candidate is not None:
                 return FileResponse(str(candidate))
             return FileResponse(str(index_file))
