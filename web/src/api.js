@@ -1,7 +1,36 @@
 const API_BASE = '/api';
+const API_TOKEN_STORAGE_KEY = 'ww_api_token';
+
+export function getStoredApiToken() {
+  return sessionStorage.getItem(API_TOKEN_STORAGE_KEY) || '';
+}
+
+export function setStoredApiToken(token) {
+  const cleaned = String(token || '').trim();
+  if (cleaned) {
+    sessionStorage.setItem(API_TOKEN_STORAGE_KEY, cleaned);
+  } else {
+    sessionStorage.removeItem(API_TOKEN_STORAGE_KEY);
+  }
+}
+
+function buildHeaders(extraHeaders = {}) {
+  const headers = {
+    'X-Requested-With': 'WealthWatcher',
+    ...extraHeaders,
+  };
+  const token = getStoredApiToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
 
 async function request(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, options);
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: buildHeaders(options.headers),
+  });
   if (!res.ok) {
     let message = `Erro ${res.status}`;
     try {
@@ -10,7 +39,9 @@ async function request(path, options = {}) {
     } catch {
       // ignore
     }
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
@@ -78,13 +109,34 @@ export const api = {
     }),
 
   updateTransaction: (id, payload) =>
-    request(`/transactions/${id}`, {
+    request(`/transactions/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
 
-  deleteTransaction: (id) => request(`/transactions/${id}`, { method: 'DELETE' }),
+  deleteTransaction: (id) =>
+    request(`/transactions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  exportTransactionsCsv: async () => {
+    const res = await fetch(`${API_BASE}/transactions/export`, {
+      headers: buildHeaders(),
+    });
+    if (!res.ok) {
+      const err = new Error(`Erro ${res.status} ao exportar CSV`);
+      err.status = res.status;
+      throw err;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'wealth-watcher-extrato.csv';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
 
   importKinvo: (file, mode = 'merge') => {
     const form = new FormData();
