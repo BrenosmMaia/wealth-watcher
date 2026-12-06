@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import AsgiClient, make_kinvo_xlsx_bytes
+from tests.conftest import SAMPLE_KINVO_TX_COUNT, AsgiClient, make_kinvo_xlsx_bytes
 from wealth_watcher.core.config import FRONTEND_DIST
 from wealth_watcher.main import create_app
 from wealth_watcher.services import market_service
@@ -39,9 +39,13 @@ class _FakeHttpClient:
 
 
 def test_e2e_cold_start_onboarding_and_spa_assets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inline_threadpool: None
+    tmp_path: Path,
+    sample_kinvo_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
 ) -> None:
     """E2E: Fresh boot seeds Kinvo data, serves dashboard API, and serves built SPA."""
+    _ = sample_kinvo_dir
     monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(tmp_path / "e2e_onboard.db"))
     app = create_app()
     client = AsgiClient(app)
@@ -57,9 +61,9 @@ def test_e2e_cold_start_onboarding_and_spa_assets(
     dash = client.request("GET", "/api/dashboard")
     assert dash.status_code == 200
     body = dash.json()
-    assert body["summary"]["transactions_count"] == 104
+    assert body["summary"]["transactions_count"] == SAMPLE_KINVO_TX_COUNT
     assert body["summary"]["total_equity"] > 150000
-    assert len(body["evolution"]) >= 50
+    assert len(body["evolution"]) >= 12
 
     # Compiled JS frontend SPA is served at "/" and unknown API routes return 404
     if (FRONTEND_DIST / "index.html").exists():
@@ -226,8 +230,8 @@ def test_e2e_kinvo_upload_market_sync_and_reset(
     assert eth["position"]["current_price"] == 21000.0
     assert eth["position"]["price_source"] == "market"
 
-    # Reset restores 104 transactions and clears overrides
+    # Reset restores sample transactions and clears overrides
     reset_resp = client.request("POST", "/api/import/reset-default")
     assert reset_resp.status_code == 200
-    assert reset_resp.json()["inserted"] == 104
-    assert client.request("GET", "/api/transactions").json()["total"] == 104
+    assert reset_resp.json()["inserted"] == SAMPLE_KINVO_TX_COUNT
+    assert client.request("GET", "/api/transactions").json()["total"] == SAMPLE_KINVO_TX_COUNT

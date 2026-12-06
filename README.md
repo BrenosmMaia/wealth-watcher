@@ -74,6 +74,13 @@ make docker-up
 
 Open **http://localhost:8000**. SQLite data is persisted in the `wealth_watcher_data` Docker volume.
 
+The container runs as the unprivileged `app` user (UID/GID `10001`). If you created the
+`wealth_watcher_data` volume with an older root-based image, fix its ownership once:
+
+```bash
+docker compose run --rm --user root wealth-watcher chown -R 10001:10001 /app/data
+```
+
 - Stream logs: `make docker-logs`
 - Stop container: `make docker-down`
 
@@ -87,5 +94,6 @@ make typecheck         # Static type checking with ty 1.2.0
 make test-unit         # Unit tests only (enforces 100% line coverage)
 make test-integration  # Integration tests (real SQLite + real Kinvo xlsx)
 make test-e2e          # End-to-end ASGI tests
-make check             # Full CI suite
+make ci                # Every CI quality gate locally (same steps as .github/workflows/ci.yml)
+make security          # Local SAST (Semgrep CE) + GitHub Actions audit (zizmor)
 ```

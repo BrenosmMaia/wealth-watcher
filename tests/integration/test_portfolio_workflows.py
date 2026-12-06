@@ -6,6 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import (
+    SAMPLE_CLOSED_ASSETS_COUNT,
+    SAMPLE_KINVO_TX_COUNT,
+    SAMPLE_OPEN_ASSETS_COUNT,
+)
 from wealth_watcher.models.schemas import (
     SettingsPayload,
     TargetItem,
@@ -36,13 +41,13 @@ def test_kinvo_ingestion_idempotency_and_evolution_consistency(seeded_db: Path) 
         mode="merge",
     )
     assert reimport["inserted"] == 0
-    assert reimport["skipped"] == 104
+    assert reimport["skipped"] == SAMPLE_KINVO_TX_COUNT
 
     dash = portfolio_svc.get_dashboard()
     summary = dash["summary"]
-    assert summary["transactions_count"] == 104
-    assert summary["open_assets_count"] == 19
-    assert summary["closed_assets_count"] == 3
+    assert summary["transactions_count"] == SAMPLE_KINVO_TX_COUNT
+    assert summary["open_assets_count"] == SAMPLE_OPEN_ASSETS_COUNT
+    assert summary["closed_assets_count"] == SAMPLE_CLOSED_ASSETS_COUNT
 
     # Last monthly evolution snapshot must reconcile with summary KPIs
     last_point = dash["evolution"][-1]
@@ -152,10 +157,10 @@ def test_full_asset_lifecycle_rebalance_csv_and_reset(seeded_db: Path) -> None:
     csv_data = tx_svc.export_csv_bytes().decode("utf-8-sig")
     assert "ITUB4 - ITAU UNIBANCO PN" in csv_data
 
-    # 7) Reset restores exact 104-row baseline
+    # 7) Reset restores exact sample baseline
     reset = importer_svc.reset_to_default()
-    assert reset["inserted"] == 104
-    assert tx_svc.list_transactions()["total"] == 104
+    assert reset["inserted"] == SAMPLE_KINVO_TX_COUNT
+    assert tx_svc.list_transactions()["total"] == SAMPLE_KINVO_TX_COUNT
 
 
 def test_benchmark_cdi_update_recalculates_fixed_income(seeded_db: Path) -> None:

@@ -84,35 +84,16 @@ All four contracts in `[tool.importlinter]` inside `pyproject.toml` **must stay 
 ## Common Commands
 
 ```bash
-# Setup & local run
-make install             # uv sync + npm install --prefix web
-make build               # npm run build --prefix web (outputs web/dist)
-make run                 # uv run uvicorn wealth_watcher.main:app --reload --port 8000
-make dev-web             # Vite dev server with /api proxy on http://localhost:5173
-
-# Quality, architecture, and tests
-make format              # ruff format + biome format
-make lint                # ruff check + lint-imports + biome lint
-make arch                # uv run lint-imports
-make typecheck           # uv run ty check src tests
-make test                # full test pyramid with 100% coverage check
-make test-unit           # unit tests only (must still reach 100% coverage)
-make test-integration    # integration tests only
-make test-e2e            # E2E ASGI tests only
-make check               # full CI check suite (ruff, import-linter, ty, pytest 100% cov, biome)
-
-# Docker
-make docker-up           # docker compose up -d --build
-make docker-down         # docker compose down
+make install   # install Python (uv) + web (npm) dependencies
+make format    # auto-format Python (Ruff) + web (Biome)
+make ci        # run every CI quality gate locally (lint, arch, types, 100% coverage, web build)
 ```
+
+For run, dev server, per-tier tests, security scans, and Docker targets, see `make help` or the `Makefile`.
 
 ## Definition of Done
 
 Before concluding any task, verify:
 
-1. `uv run ruff format --check src tests` and `uv run ruff check src tests` pass with 0 errors.
-2. `uv run lint-imports` reports all architecture contracts `KEPT`.
-3. `uv run ty check src tests` passes with 0 diagnostics.
-4. `uv run pytest -m unit --cov=wealth_watcher` and `uv run pytest --cov=wealth_watcher` both pass with **100.00% coverage**.
-5. If `web/` changed: `npm run check --prefix web` passes with 0 errors and `npm run build --prefix web` succeeds cleanly.
-6. If dependencies in `pyproject.toml` changed: `uv.lock` is updated to match.
+1. `make ci` passes cleanly (Ruff, `import-linter` contracts `KEPT`, `ty` with 0 diagnostics, unit-only **and** full pytest runs at **100.00% coverage**, Biome, Vite build).
+2. If dependencies in `pyproject.toml` changed: `uv.lock` is updated to match.

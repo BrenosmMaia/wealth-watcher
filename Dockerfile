@@ -20,18 +20,28 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
-    WEALTH_WATCHER_DB_PATH=/app/data/wealth_watcher.db
+    WEALTH_WATCHER_DB_PATH=/app/data/wealth_watcher.db \
+    PATH="/app/.venv/bin:$PATH"
+
+# Apply latest Debian security patches and create unprivileged runtime user (fixed UID/GID)
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /app --no-create-home app
 
 COPY pyproject.toml uv.lock ./
 COPY src/ ./src/
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --no-cache
 
 # Copy optional local Kinvo .xlsx spreadsheets if present (README.md ensures COPY never fails)
 COPY README.md *.xlsx ./
 COPY --from=web-builder /app/web/dist ./web/dist
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data && chown app:app /app/data
+
+USER app
 
 EXPOSE 8000
 
-CMD ["uv", "run", "--no-sync", "uvicorn", "wealth_watcher.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "wealth_watcher.main:app", "--host", "0.0.0.0", "--port", "8000"]
