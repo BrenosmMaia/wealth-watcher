@@ -20,7 +20,12 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
-    WEALTH_WATCHER_DB_PATH=/app/data/wealth_watcher.db
+    WEALTH_WATCHER_DB_PATH=/app/data/wealth_watcher.db \
+    PATH="/app/.venv/bin:$PATH"
+
+# Unprivileged runtime user (fixed UID/GID so volume ownership is predictable)
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /app --no-create-home app
 
 COPY pyproject.toml uv.lock ./
 COPY src/ ./src/
@@ -30,8 +35,10 @@ RUN uv sync --frozen --no-dev
 COPY README.md *.xlsx ./
 COPY --from=web-builder /app/web/dist ./web/dist
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data && chown app:app /app/data
+
+USER app
 
 EXPOSE 8000
 
-CMD ["uv", "run", "--no-sync", "uvicorn", "wealth_watcher.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "wealth_watcher.main:app", "--host", "0.0.0.0", "--port", "8000"]

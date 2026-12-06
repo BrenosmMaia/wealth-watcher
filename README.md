@@ -74,6 +74,13 @@ make docker-up
 
 Open **http://localhost:8000**. SQLite data is persisted in the `wealth_watcher_data` Docker volume.
 
+The container runs as the unprivileged `app` user (UID/GID `10001`). If you created the
+`wealth_watcher_data` volume with an older root-based image, fix its ownership once:
+
+```bash
+docker compose run --rm --user root wealth-watcher chown -R 10001:10001 /app/data
+```
+
 - Stream logs: `make docker-logs`
 - Stop container: `make docker-down`
 
