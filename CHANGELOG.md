@@ -9,11 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- GitHub Actions CI workflow (`.github/workflows/ci.yml`) running on PRs and pushes to `main` with PR `CHANGELOG.md` requirement, Ruff, `import-linter`, `ty`, 100% coverage `pytest`, Biome, Vite build, `npm audit`, `pip-audit`, Snyk Code (SAST), and multi-stage Docker build checks.
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) running on PRs and pushes to `main` with PR `CHANGELOG.md` requirement, Ruff, `import-linter`, `ty`, 100% coverage `pytest`, Biome, Vite build, and multi-stage Docker build checks. Hardened by default: all actions pinned to full commit SHAs, workflow-level `permissions: {}` with per-job `contents: read`, `persist-credentials: false` on every checkout, per-job `timeout-minutes`, and `github.base_ref` passed via environment variable instead of inline script interpolation.
+- Dedicated open-source security workflow (`.github/workflows/security.yml`) running on PRs, pushes to `main`, weekly schedule, and manual dispatch: Semgrep CE SAST (Python, JavaScript, React, Dockerfile), OSV-Scanner for `uv.lock` and `web/package-lock.json`, Gitleaks full-history secret scanning, zizmor GitHub Actions auditing, and Trivy Docker image vulnerability scanning (checksum-verified binaries). No third-party accounts or tokens required.
+- Dependabot configuration (`.github/dependabot.yml`) for GitHub Actions, `uv`, `npm` (`web/`), and Docker base images.
 
 ### Fixed
 
 - Set `GIT_DEFAULT_HASH=sha256` in `.github/workflows/ci.yml` so `actions/checkout` properly initializes and fetches from SHA-256 GitHub repositories.
+
+### Security
+
+- Removed the wildcard `CORSMiddleware` (`allow_origins=["*"]` with credentials) from `create_app()`, so foreign websites can no longer read API responses or send preflighted (JSON, `PUT`, `DELETE`) requests from a browser; the SPA keeps working same-origin in production and via the Vite `/api` proxy in development.
+- Docker runtime now runs as an unprivileged `app` user (UID/GID `10001`) instead of `root`, starting `uvicorn` directly from the project virtualenv. Existing `wealth_watcher_data` volumes need a one-time `chown` (see README).
+
+### Security
+
+- Removed the wildcard `CORSMiddleware` (`allow_origins=["*"]` with credentials) from `create_app()`, so foreign websites can no longer read API responses or send preflighted (JSON, `PUT`, `DELETE`) requests from a browser; the SPA keeps working same-origin in production and via the Vite `/api` proxy in development.
+- Docker runtime now runs as an unprivileged `app` user (UID/GID `10001`) instead of `root`, starting `uvicorn` directly from the project virtualenv. Existing `wealth_watcher_data` volumes need a one-time `chown` (see README).
 
 ## [0.1.0] - 2026-12-05
 
