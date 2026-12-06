@@ -141,39 +141,6 @@ export default function TransactionModal({
             />
           </div>
         ) : (
-        {!isEdit && (
-          <div style={{ padding: '12px 22px 0' }}>
-            <div className="segmented">
-              <button
-                type="button"
-                className={modalMode === 'new_asset' ? 'active' : ''}
-                onClick={() => setModalMode('new_asset')}
-              >
-                Novo Ativo (Validado)
-              </button>
-              <button
-                type="button"
-                className={modalMode === 'existing' ? 'active' : ''}
-                onClick={() => setModalMode('existing')}
-              >
-                Movimentar Ativo Existente
-              </button>
-            </div>
-          </div>
-        )}
-
-        {!isEdit && modalMode === 'new_asset' ? (
-          <div className="modal-body">
-            <AdaptiveAssetForm
-              notify={notify}
-              submitLabel="Cadastrar na Carteira"
-              onSuccess={async () => {
-                await onRefresh?.();
-                onClose();
-              }}
-            />
-          </div>
-        ) : (
           <form onSubmit={handleSubmit}>
             <div className="modal-body">
               <div className="form-grid">
@@ -331,7 +298,6 @@ export default function TransactionModal({
               </button>
             </div>
           </form>
-        )}
         )}
       </div>
     </div>

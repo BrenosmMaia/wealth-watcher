@@ -17,7 +17,221 @@ from fastapi import FastAPI, routing
 from starlette import concurrency
 
 from wealth_watcher.core.database import init_db
-from wealth_watcher.services import ImporterService
+from wealth_watcher.services import ImporterService, importer_service
+
+SAMPLE_KINVO_ROWS: list[list[object]] = [
+    [
+        "10/01/2025",
+        "RDB NUBANK (120% do CDI)",
+        "Renda Fixa Pós-Fixada",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        1064.5,
+        10.0,
+        0,
+        0,
+        10645.0,
+    ],
+    [
+        "15/01/2025",
+        "Bitcoin",
+        "Criptomoeda",
+        "Aplicação",
+        "BINANCE",
+        "",
+        300000.0,
+        0.1,
+        0,
+        0,
+        30000.0,
+    ],
+    [
+        "20/02/2025",
+        "Ethereum",
+        "Criptomoeda",
+        "Aplicação",
+        "BINANCE",
+        "",
+        15000.0,
+        1.0,
+        0,
+        0,
+        15000.0,
+    ],
+    [
+        "05/03/2025",
+        "PETR4 - PETROBRAS PN",
+        "Ação",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        35.0,
+        100.0,
+        0,
+        0,
+        3500.0,
+    ],
+    [
+        "10/03/2025",
+        "OBTC3 - ORANJEBTC ON",
+        "Ação",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        10.0,
+        1000.0,
+        0,
+        0,
+        10000.0,
+    ],
+    [
+        "15/04/2025",
+        "BSOX39 - BKR SEMICONDDRN",
+        "BDR",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        50.0,
+        102.0,
+        0,
+        0,
+        5100.0,
+    ],
+    [
+        "15/05/2025",
+        "CDB BANCO INTER (13,5% a.a.)",
+        "Renda Fixa Pré Fixada",
+        "Aplicação",
+        "BANCO INTER",
+        "",
+        1000.0,
+        20.0,
+        0,
+        0,
+        20000.0,
+    ],
+    [
+        "01/06/2025",
+        "Tesouro IPCA+ 2035",
+        "Tesouro Direto",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        2000.0,
+        10.0,
+        0,
+        0,
+        20000.0,
+    ],
+    [
+        "15/06/2025",
+        "BSOX39 - BKR SEMICONDDRN",
+        "BDR",
+        "Desdobramento 1 para 2.00",
+        "NU INVEST",
+        "",
+        0.0,
+        0.0,
+        0,
+        0,
+        0.0,
+    ],
+    [
+        "01/07/2025",
+        "Tesouro Prefixado 2029",
+        "Tesouro Direto",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        800.0,
+        15.0,
+        0,
+        0,
+        12000.0,
+    ],
+    [
+        "20/07/2025",
+        "BSOX39 - BKR SEMICONDDRN",
+        "BDR",
+        "Dividendos",
+        "NU INVEST",
+        "",
+        0.017549,
+        204.0,
+        0,
+        0,
+        3.58,
+    ],
+    [
+        "10/08/2025",
+        "RDB NUBANK (120% do CDI)",
+        "Renda Fixa Pós-Fixada",
+        "Resgate",
+        "NU INVEST",
+        "",
+        1159.851005653,
+        10.0,
+        0,
+        0,
+        11598.51005653,
+    ],
+    [
+        "10/08/2025",
+        "RDB NUBANK (120% do CDI)",
+        "Renda Fixa Pós-Fixada",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        1000.0,
+        10.0,
+        0,
+        0,
+        10000.0,
+    ],
+    [
+        "01/09/2025",
+        "Tesouro Selic 2029",
+        "Tesouro Direto",
+        "Aplicação",
+        "NU INVEST",
+        "",
+        15000.0,
+        1.0,
+        0,
+        0,
+        15000.0,
+    ],
+    [
+        "05/09/2025",
+        "PETR4 - PETROBRAS PN",
+        "Ação",
+        "Resgate",
+        "NU INVEST",
+        "",
+        40.0,
+        100.0,
+        0,
+        0,
+        4000.0,
+    ],
+    [
+        "15/10/2025",
+        "Dólar Americano",
+        "Moeda",
+        "Aplicação",
+        "NOMAD",
+        "",
+        5.5,
+        2000.0,
+        0,
+        0,
+        11000.0,
+    ],
+]
+SAMPLE_KINVO_TX_COUNT = len(SAMPLE_KINVO_ROWS)
+SAMPLE_OPEN_ASSETS_COUNT = 10
+SAMPLE_CLOSED_ASSETS_COUNT = 1
 
 
 def run_coro[T](coro: Coroutine[Any, Any, T]) -> T:
@@ -253,16 +467,37 @@ class AsgiClient:
 
 
 @pytest.fixture
-def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Create an empty initialized SQLite database isolated to this test.
+def sample_kinvo_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Create a synthetic default Kinvo spreadsheet directory for isolated tests.
 
     Args:
         tmp_path: Temporary pytest directory.
         monkeypatch: Pytest monkeypatch helper.
 
     Returns:
+        Path to the directory containing ``kinvo--extrato-sample.xlsx``.
+    """
+    repo_dir = tmp_path / "sample_repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    xlsx_path = repo_dir / "kinvo--extrato-sample.xlsx"
+    xlsx_path.write_bytes(make_kinvo_xlsx_bytes(SAMPLE_KINVO_ROWS))
+    monkeypatch.setattr(importer_service, "BASE_DIR", repo_dir)
+    return repo_dir
+
+
+@pytest.fixture
+def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Path:
+    """Create an empty initialized SQLite database isolated to this test.
+
+    Args:
+        tmp_path: Temporary pytest directory.
+        monkeypatch: Pytest monkeypatch helper.
+        sample_kinvo_dir: Temporary directory with the synthetic default spreadsheet.
+
+    Returns:
         Path to the temporary SQLite file.
     """
+    _ = sample_kinvo_dir
     db_file = tmp_path / "test_wealth.db"
     monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(db_file))
     init_db()
@@ -271,7 +506,7 @@ def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def seeded_db(isolated_db: Path) -> Path:
-    """Seed the isolated SQLite database from the repository's Kinvo spreadsheet.
+    """Seed the isolated SQLite database from the synthetic default Kinvo spreadsheet.
 
     Args:
         isolated_db: Initialized empty SQLite database path.
@@ -281,7 +516,7 @@ def seeded_db(isolated_db: Path) -> Path:
     """
     result = ImporterService().seed_default_if_empty()
     assert result is not None
-    assert result["inserted"] == 104
+    assert result["inserted"] == SAMPLE_KINVO_TX_COUNT
     return isolated_db
 
 

@@ -9,7 +9,13 @@ from typing import Any
 import pytest
 from fastapi import HTTPException, UploadFile
 
-from tests.conftest import AsgiClient, make_kinvo_xlsx_bytes, run_coro
+from tests.conftest import (
+    SAMPLE_KINVO_TX_COUNT,
+    SAMPLE_OPEN_ASSETS_COUNT,
+    AsgiClient,
+    make_kinvo_xlsx_bytes,
+    run_coro,
+)
 from wealth_watcher import main as main_module
 from wealth_watcher.controllers import (
     dashboard_controller,
@@ -40,10 +46,16 @@ def test_all_controller_endpoints_and_http_errors(
 ) -> None:
     """Verify all 6 controllers handle happy paths and HTTP 400/404 translations."""
     assert dashboard_controller.health()["status"] == "ok"
-    assert dashboard_controller.get_dashboard()["summary"]["transactions_count"] == 104
+    assert (
+        dashboard_controller.get_dashboard()["summary"]["transactions_count"]
+        == SAMPLE_KINVO_TX_COUNT
+    )
     assert dashboard_controller.get_income_summary()["total_dividends"] > 0
 
-    assert len(portfolio_controller.get_positions(include_closed=False)["positions"]) == 19
+    assert (
+        len(portfolio_controller.get_positions(include_closed=False)["positions"])
+        == SAMPLE_OPEN_ASSETS_COUNT
+    )
     assert (
         portfolio_controller.get_position_detail(product="Bitcoin")["position"]["ticker"] == "BTC"
     )
@@ -163,7 +175,7 @@ def test_all_controller_endpoints_and_http_errors(
         run_coro(import_controller.import_kinvo_file(upload_bad, mode="merge"))
     assert exc_imp.value.status_code == 400
 
-    assert import_controller.reset_to_default_spreadsheet()["inserted"] == 104
+    assert import_controller.reset_to_default_spreadsheet()["inserted"] == SAMPLE_KINVO_TX_COUNT
 
     monkeypatch.setattr(importer_service, "BASE_DIR", tmp_path)
     with pytest.raises(HTTPException) as exc_reset:

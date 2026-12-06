@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import openpyxl
 import pytest
 
-from tests.conftest import make_kinvo_xlsx_bytes
+from tests.conftest import SAMPLE_KINVO_TX_COUNT, make_kinvo_xlsx_bytes
 from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
 from wealth_watcher.services import importer_service
 from wealth_watcher.services.importer_service import (
@@ -179,9 +179,9 @@ def test_importer_service_validation_and_seeding(
     # Already populated -> seed_default_if_empty returns None
     assert svc.seed_default_if_empty() is None
 
-    # Reset to real default spreadsheet succeeds
+    # Reset to synthetic default spreadsheet succeeds
     reset_res = svc.reset_to_default()
-    assert reset_res["inserted"] == 104
+    assert reset_res["inserted"] == SAMPLE_KINVO_TX_COUNT
 
     # Missing default spreadsheet raises ResourceNotFoundError on reset and returns None on seed
     monkeypatch.setattr(importer_service, "BASE_DIR", tmp_path)
