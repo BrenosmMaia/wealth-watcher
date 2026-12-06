@@ -94,5 +94,6 @@ make typecheck         # Static type checking with ty 1.2.0
 make test-unit         # Unit tests only (enforces 100% line coverage)
 make test-integration  # Integration tests (real SQLite + real Kinvo xlsx)
 make test-e2e          # End-to-end ASGI tests
-make check             # Full CI suite
+make ci                # Every CI quality gate locally (same steps as .github/workflows/ci.yml)
+make security          # Local SAST (Semgrep CE) + GitHub Actions audit (zizmor)
 ```

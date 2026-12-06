@@ -1,4 +1,4 @@
-.PHONY: help install build run dev-web lint format typecheck arch test test-unit test-integration test-e2e check docker-build docker-up docker-down docker-logs
+.PHONY: help install build run dev-web lint format typecheck arch test test-unit test-integration test-e2e ci check security docker-build docker-up docker-down docker-logs
 
 help: ## Show available commands
 	@echo "Wealth Watcher — Available commands:"
@@ -14,7 +14,9 @@ help: ## Show available commands
 	@echo "  make test-unit         Run unit tests only (must hit 100% coverage)"
 	@echo "  make test-integration  Run integration tests only"
 	@echo "  make test-e2e          Run end-to-end ASGI tests only"
-	@echo "  make check             Run all CI checks (ruff, import-linter, ty, pytest 100% cov, biome)"
+	@echo "  make ci                Run every CI quality gate locally (lint, arch, types, tests, web build)"
+	@echo "  make check             Alias for make ci"
+	@echo "  make security          Run local SAST (Semgrep CE) and workflow audit (zizmor)"
 	@echo "  make docker-build      Build the Docker image"
 	@echo "  make docker-up         Build and start the container via docker compose"
 	@echo "  make docker-down       Stop and remove docker compose containers"
@@ -60,13 +62,21 @@ test-integration: ## Run integration tests only
 test-e2e: ## Run end-to-end ASGI tests only
 	uv run pytest -m e2e -v
 
-check: ## Run all quality, architecture, type, and test checks
+ci: ## Run every CI quality gate locally (mirrors .github/workflows/ci.yml)
 	uv run ruff format --check src tests
 	uv run ruff check src tests
 	uv run lint-imports
 	uv run ty check src tests
-	uv run pytest -v --cov=wealth_watcher --cov-report=term-missing
+	uv run pytest -m unit --cov=wealth_watcher --cov-report=term-missing
+	uv run pytest --cov=wealth_watcher --cov-report=term-missing
 	npm run check --prefix web
+	npm run build --prefix web
+
+check: ci ## Alias for ci
+
+security: ## Run local SAST and workflow audit (subset of .github/workflows/security.yml)
+	uvx semgrep@1.188.0 scan --config p/python --config p/javascript --config p/react --config p/dockerfile --metrics=off --error
+	uvx zizmor@1.33.1 --offline .github/workflows
 
 docker-build: ## Build the Docker image
 	docker compose build
