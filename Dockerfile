@@ -11,7 +11,7 @@ RUN npm run build
 
 
 # Stage 2: Python runtime serving API + compiled web app
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
