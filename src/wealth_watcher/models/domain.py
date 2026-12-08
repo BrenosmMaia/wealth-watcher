@@ -18,6 +18,16 @@ class ResourceNotFoundError(DomainError):
 class ValidationError(DomainError):
     """Raised when input violates domain validation rules."""
 
+    def __init__(self, message: str, *, errors: list[dict[str, Any]] | None = None) -> None:
+        """Initialize validation error with optional structured field/row details.
+
+        Args:
+            message: Human-readable validation summary.
+            errors: Optional list of structured error dictionaries.
+        """
+        super().__init__(message)
+        self.errors = errors
+
 
 @dataclass
 class Lot:

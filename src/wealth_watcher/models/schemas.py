@@ -33,6 +33,13 @@ class PriceOverridePayload(BaseModel):
     price: float = Field(..., gt=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False)
 
 
+class RenameAssetPayload(BaseModel):
+    """Request body schema for renaming a free-form (non-market) asset."""
+
+    product: str = Field(..., min_length=1, max_length=255)
+    new_name: str = Field(..., min_length=1, max_length=255)
+
+
 class TargetItem(BaseModel):
     """Target allocation percentage for a single asset class."""
 

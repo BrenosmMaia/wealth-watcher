@@ -259,7 +259,10 @@ export default function App() {
         product={selectedAsset}
         hideValues={hideValues}
         onClose={() => setSelectedAsset(null)}
-        onRefresh={handleRefresh}
+        onRenamed={(newProduct) => {
+          setSelectedAsset(newProduct);
+          handleRefresh();
+        }}
         notify={notify}
       />
 

@@ -22,6 +22,7 @@ from wealth_watcher.services.importer_service import (
     normalize_institution,
     parse_kinvo_xlsx,
     parse_number,
+    parse_wealth_watcher_spreadsheet,
 )
 
 pytestmark = pytest.mark.unit
@@ -257,3 +258,177 @@ def test_xlsx_security_limits_and_xml_dtd_rejection(
     monkeypatch.setattr(importer_service, "MAX_XLSX_ROWS", 2)
     with pytest.raises(ValidationError, match="limite máximo de 2 linhas"):
         parse_kinvo_xlsx(three_rows)
+
+
+def _make_ww_xlsx_bytes(rows: list[list[object]]) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    for row in rows:
+        ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+    return buf.getvalue()
+
+
+def test_wealth_watcher_spreadsheet_csv_and_xlsx_success(isolated_db: Path) -> None:
+    """Verify Wealth Watcher CSV (semicolon & latin-1) and XLSX parsing + import."""
+    _ = isolated_db
+    svc = ImporterService()
+
+    csv_content = (
+        "Data;Ativo;Tipo;Operação;Quantidade;Preço Unitário;Instituição;Taxa;Taxas;Valor Total\n"
+        "15/03/2026;PETR4;Ação;Compra;100;38,50;BANCO INTER;;4,90;\n"
+        ";;;;;;;;;\n"
+        "20/03/2026;HGLG11;FII;Dividendo;10;1,10;Nubank;;0;11,00\n"
+        "25/03/2026;PETR4;Acao;Desdobramento 1 para 2;0;0;Banco Inter;;;\n"
+        "28/03/2026;ITUB4;Ação;Compra;10;0;Itaú;;;350,00\n"
+        "01/04/2026;CDB Inter;Renda Fixa Pós-Fixada;Compra;1;5000,00;Banco Inter;110;0;\n"
+        "02/04/2026;CDB Pré;Renda Fixa Pré Fixada;Compra;1;2000,00;Banco Inter;14,5;0;\n"
+        "03/04/2026;CDB 105% CDI;Renda Fixa Pós-Fixada;Compra;1;1000,00;Inter;105% CDI;0;\n"
+    ).encode("latin-1")
+
+    res_csv = svc.import_spreadsheet_bytes(
+        filename="carteira.csv",
+        raw_bytes=csv_content,
+        template="wealth_watcher",
+        mode="merge",
+    )
+    assert res_csv["template"] == "wealth_watcher"
+    assert res_csv["inserted"] == 7
+
+    records = parse_wealth_watcher_spreadsheet("carteira.csv", csv_content)
+    assert records[0]["operation"] == "Aplicação"
+    assert records[0]["total_value"] == 3850.0
+    assert records[0]["institution"] == "Banco Inter"
+    assert records[2]["operation"] == "Desdobramento 1 para 2"
+    assert records[2]["total_value"] == 0.0
+    assert records[3]["unit_price"] == 35.0
+    assert records[4]["product"] == "CDB Inter (110% CDI)"
+    assert records[5]["product"] == "CDB Pré (14,5% a.a.)"
+    assert records[6]["product"] == "CDB 105% CDI"
+
+    xlsx_bytes = _make_ww_xlsx_bytes(
+        [
+            ["Data", "Ativo", "Tipo", "Operação", "Quantidade", "Preço Unitário", "Instituição"],
+            ["2026-04-01", "BTC", "Cripto", "Compra", 0.01, 500000, "Binance"],
+        ]
+    )
+    res_xlsx = svc.import_spreadsheet_bytes(
+        filename="carteira.xlsx",
+        raw_bytes=xlsx_bytes,
+        template="wealth_watcher",
+        mode="replace",
+    )
+    assert res_xlsx["inserted"] == 1
+
+    # Kinvo delegation through import_spreadsheet_bytes
+    kinvo_bytes = make_kinvo_xlsx_bytes(
+        [
+            [
+                "01/12/2026",
+                "Bitcoin",
+                "Criptomoeda",
+                "Aplicação",
+                "BINANCE",
+                "",
+                300000,
+                0.01,
+                0,
+                0,
+                3000,
+            ]
+        ]
+    )
+    res_kinvo = svc.import_spreadsheet_bytes(
+        filename="kinvo.xlsx", raw_bytes=kinvo_bytes, template="kinvo", mode="merge"
+    )
+    assert res_kinvo["template"] == "kinvo"
+    assert res_kinvo["inserted"] == 1
+
+
+def test_wealth_watcher_spreadsheet_atomic_validation_errors(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify atomic validation errors, missing headers, limits, and corrupt files."""
+    _ = isolated_db
+    svc = ImporterService()
+
+    # Invalid template / extension / mode / corrupt file
+    with pytest.raises(ValidationError, match="Modelo inválido"):
+        svc.import_spreadsheet_bytes(filename="a.csv", raw_bytes=b"x", template="other")
+    with pytest.raises(ValidationError, match=r"\.xlsx ou \.csv"):
+        svc.import_spreadsheet_bytes(filename="a.txt", raw_bytes=b"x", template="wealth_watcher")
+    with pytest.raises(ValidationError, match="Modo inválido"):
+        svc.import_spreadsheet_bytes(
+            filename="a.csv", raw_bytes=b"x", template="wealth_watcher", mode="bad"
+        )
+    with pytest.raises(ValidationError, match="Erro ao ler planilha"):
+        svc.import_spreadsheet_bytes(
+            filename="corrupt.xlsx", raw_bytes=b"not-a-zip", template="wealth_watcher"
+        )
+
+    # Empty CSV & empty XLSX & active=None
+    with pytest.raises(ValidationError, match="vazia"):
+        parse_wealth_watcher_spreadsheet("empty.csv", b"   \n  ")
+    with pytest.raises(ValidationError, match="vazia"):
+        parse_wealth_watcher_spreadsheet("empty.xlsx", _make_ww_xlsx_bytes([]))
+
+    # Missing required headers
+    with pytest.raises(ValidationError) as exc_hdr:
+        parse_wealth_watcher_spreadsheet("hdr.csv", b"Data,Ativo\n15/03/2026,PETR4\n")
+    assert exc_hdr.value.errors is not None
+    assert len(exc_hdr.value.errors) == 5
+
+    # Header only (no data rows)
+    header_only = b"Data,Ativo,Tipo,Operacao,Quantidade,Preco Unitario,Instituicao\n"
+    with pytest.raises(ValidationError, match="Nenhuma movimentação"):
+        parse_wealth_watcher_spreadsheet("only_hdr.csv", header_only)
+
+    # Row-level atomic errors across every field
+    bad_csv = (
+        "Data,Ativo,Tipo,Operação,Quantidade,Preço Unitário,Instituição,Taxas,Valor Total\n"
+        "15/03/2026,PETR4,Ação,Compra,10,38.50,Inter,0,385\n"
+        ",,,,,,,-1,abc\n"
+        "99/99/2026,PETR4,TipoDesconhecido,OperacaoDesconhecida,abc,-5,Inter,0,0\n"
+        "15/03/2026,PETR4,Ação,Compra,0,0,Inter,0,0\n"
+    ).encode()
+    with pytest.raises(ValidationError) as exc_rows:
+        svc.import_spreadsheet_bytes(filename="bad.csv", raw_bytes=bad_csv)
+    assert exc_rows.value.errors is not None
+    assert len(exc_rows.value.errors) >= 10
+    # Atomic guarantee: valid row 2 must NOT have been imported
+    assert svc._tx_repo.count() == 0
+
+    # CSV size limit & row limit & XLSX row limit & wb.active is None
+    monkeypatch.setattr(importer_service, "MAX_XLSX_BYTES", 8)
+    with pytest.raises(ValidationError, match="limite máximo"):
+        parse_wealth_watcher_spreadsheet("big.csv", b"1234567890")
+    monkeypatch.setattr(importer_service, "MAX_XLSX_BYTES", 10 * 1024 * 1024)
+
+    monkeypatch.setattr(importer_service, "MAX_XLSX_ROWS", 1)
+    two_row_csv = (
+        b"Data,Ativo,Tipo,Operacao,Quantidade,Preco Unitario,Instituicao\n"
+        b"15/03/2026,PETR4,Acao,Compra,1,10,Inter\n"
+        b"16/03/2026,PETR4,Acao,Compra,1,10,Inter\n"
+    )
+    with pytest.raises(ValidationError, match="limite máximo de 1 linhas"):
+        parse_wealth_watcher_spreadsheet("rows.csv", two_row_csv)
+
+    two_row_xlsx = _make_ww_xlsx_bytes(
+        [
+            ["Data", "Ativo", "Tipo", "Operacao", "Quantidade", "Preco Unitario", "Instituicao"],
+            ["15/03/2026", "PETR4", "Acao", "Compra", 1, 10, "Inter"],
+            ["16/03/2026", "PETR4", "Acao", "Compra", 1, 10, "Inter"],
+        ]
+    )
+    with pytest.raises(ValidationError, match="limite máximo de 1 linhas"):
+        parse_wealth_watcher_spreadsheet("rows.xlsx", two_row_xlsx)
+    monkeypatch.setattr(importer_service, "MAX_XLSX_ROWS", 50_000)
+
+    fake_wb = MagicMock()
+    fake_wb.active = None
+    monkeypatch.setattr(openpyxl, "load_workbook", lambda *_a, **_kw: fake_wb)
+    with pytest.raises(ValidationError, match="vazia"):
+        parse_wealth_watcher_spreadsheet("none_ws.xlsx", two_row_xlsx)

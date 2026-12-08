@@ -78,6 +78,33 @@ class PriceRepository:
         with get_conn() as conn:
             conn.execute("DELETE FROM price_overrides WHERE product = ?", (product,))
 
+    def rename_product(self, old_product: str, new_product: str) -> None:
+        """Migrate an existing price override from ``old_product`` to ``new_product``.
+
+        Args:
+            old_product: Current product identifier.
+            new_product: New product identifier.
+        """
+        with get_conn() as conn:
+            existing = conn.execute(
+                "SELECT price, source, updated_at FROM price_overrides WHERE product = ?",
+                (old_product,),
+            ).fetchone()
+            if not existing:
+                return
+            conn.execute("DELETE FROM price_overrides WHERE product = ?", (old_product,))
+            conn.execute(
+                """
+                INSERT INTO price_overrides (product, price, source, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(product) DO UPDATE SET
+                    price = excluded.price,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (new_product, existing["price"], existing["source"], existing["updated_at"]),
+            )
+
     def delete_all(self) -> None:
         """Clear all stored price overrides."""
         with get_conn() as conn:

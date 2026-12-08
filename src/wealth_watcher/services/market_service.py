@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 HTTP_OK = 200
 MIN_SELIC_RATE = 1.0
 MAX_SELIC_RATE = 40.0
+MIN_IPCA_RATE = -20.0
+MAX_IPCA_RATE = 100.0
 MIN_SEARCH_QUERY_LEN = 2
 MAX_SEARCH_QUERY_LEN = 64
 MAX_SYNC_ASSETS = 200
@@ -144,6 +146,23 @@ async def _fetch_selic_cdi(client: httpx.AsyncClient) -> float | None:
     return None
 
 
+async def _fetch_ipca_12m(client: httpx.AsyncClient) -> float | None:
+    try:
+        resp = await client.get(
+            "https://api.bcb.gov.br/dados/serie/bcdata.sgs.13522/dados/ultimos/1?formato=json",
+            timeout=8.0,
+        )
+        if resp.status_code == HTTP_OK:
+            items = resp.json()
+            if items and "valor" in items[-1]:
+                ipca = float(str(items[-1]["valor"]).replace(",", "."))
+                if MIN_IPCA_RATE < ipca < MAX_IPCA_RATE:
+                    return round(ipca, 2)
+    except (httpx.HTTPError, ValueError, KeyError, IndexError):
+        logger.debug("BCB IPCA endpoint unavailable")
+    return None
+
+
 async def _sync_crypto_quotes(
     client: httpx.AsyncClient,
     open_positions: list[dict[str, Any]],
@@ -242,6 +261,11 @@ class MarketService:
             if cdi is not None:
                 benchmarks["cdi_annual"] = cdi
                 self._settings_repo.upsert_many({"cdi_annual": f"{cdi:.2f}"})
+
+            ipca = await _fetch_ipca_12m(client)
+            if ipca is not None:
+                benchmarks["ipca_annual"] = ipca
+                self._settings_repo.upsert_many({"ipca_annual": f"{ipca:.2f}"})
 
             usd_brl = await _fetch_usd_brl(client)
             if usd_brl is not None:

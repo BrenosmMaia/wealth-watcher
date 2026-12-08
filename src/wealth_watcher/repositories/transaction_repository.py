@@ -171,6 +171,23 @@ class TransactionRepository:
             cur = conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
             return cur.rowcount > 0
 
+    def rename_product(self, old_product: str, new_product: str) -> int:
+        """Rename all transactions belonging to ``old_product`` to ``new_product``.
+
+        Args:
+            old_product: Current product identifier.
+            new_product: New product identifier.
+
+        Returns:
+            Number of updated transaction rows.
+        """
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE transactions SET product = ? WHERE product = ?",
+                (new_product, old_product),
+            )
+            return int(cur.rowcount)
+
     def bulk_import(self, records: list[dict[str, Any]], *, mode: str = "merge") -> dict[str, int]:
         """Insert a batch of transactions with optional deduplication or full replacement.
 

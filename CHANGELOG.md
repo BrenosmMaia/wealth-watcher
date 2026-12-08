@@ -5,6 +5,23 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-08
+
+### Added
+
+- **Modelo Wealth Watcher spreadsheet import (`POST /api/import/spreadsheet`)**: Default spreadsheet import format supporting `.xlsx` and `.csv` (auto-detecting `;`/`,` delimiters and UTF-8/Latin-1 encodings) with 7 required columns (`Data`, `Operação`, `Ativo`, `Tipo`, `Instituição`, `Quantidade`, `Preço Unitário`) and 3 optional columns (`Taxa`, `Taxas`, `Valor Total`), atomic all-or-nothing validation with detailed row/column error reporting, a visual example table in **Importar & Ajustes**, and an AI prompt tip with a **Copiar formato** button. Kinvo `.xlsx` remains available as a secondary format (`Modelo Kinvo`).
+- **Interactive Portfolio Composition Treemap (`CompositionMap`)**: Added a drill-down Recharts treemap below the **Minha Carteira** table with grouping levels (`Subcategoria`, `Categoria`, `Ativos`, `Instituição`), breadcrumb navigation, and color-mode toggle (`Cor: Classe` vs. `Cor: Rentab.` heatmap).
+- **Portfolio Table Grouping**: Added an **Agrupar por** selector (`Subcategoria` default, `Categoria`, `Não agrupar`) in **Minha Carteira** with collapsible group summary rows.
+- **Performance Return Bar Charts**: Replaced the monthly returns table in **Rentabilidade** with a 10-month bar chart (**Rentabilidade Mensal (Últimos 10 Meses)**) and added an annual returns bar chart (**Rentabilidade por Ano**), both with independent clickable benchmark toggles (`CDI`, `IPCA`, `IBOVESPA`, `S&P 500`).
+- **Automatic IPCA 12m Sync**: `MarketService.sync_market_prices()` now automatically fetches 12-month IPCA from Banco Central (`bcdata.sgs.13522`) alongside CDI and USD/BRL.
+- **Free-form Asset Renaming (`PUT /api/positions/rename`)**: Added inline asset renaming in the **Asset Detail Drawer** for free-form assets (e.g., CDBs, Tesouro Direto, Funds, Currencies), migrating all transactions and price overrides while blocking exchange-traded assets (`Ação`, `FII`, `BDR`, `ETF`) and `Criptomoeda`.
+
+### Changed
+
+- Reclassified multimercado funds under `Renda Variável › Fundo Multimercado` (previously `Fundos › Multimercado`).
+- Widened the **Asset Detail Drawer** to ~50% viewport width on desktop, replaced the `Realizado & Proventos` KPI card with `Preço Atual`, and removed the manual unit-price override form from the drawer.
+- Removed manual benchmark inputs from **Importar & Ajustes** and moved **Cotações & Índices Automáticos** into a compact, low-profile footer bar.
+
 ## [0.1.4] - 2026-12-06
 
 ### Security

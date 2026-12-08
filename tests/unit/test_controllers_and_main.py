@@ -28,6 +28,7 @@ from wealth_watcher.controllers import (
 from wealth_watcher.models.schemas import (
     PriceOverridePayload,
     RebalanceSimulatePayload,
+    RenameAssetPayload,
     SettingsPayload,
     TargetItem,
     TargetsPayload,
@@ -181,6 +182,70 @@ def test_all_controller_endpoints_and_http_errors(
     with pytest.raises(HTTPException) as exc_reset:
         import_controller.reset_to_default_spreadsheet()
     assert exc_reset.value.status_code == 404
+
+
+def test_import_spreadsheet_controller_endpoints(seeded_db: Path, inline_threadpool: None) -> None:
+    """Verify unified /api/import/spreadsheet controller success and structured errors."""
+    _ = (seeded_db, inline_threadpool)
+    ww_csv = (
+        b"Data,Ativo,Tipo,Operacao,Quantidade,Preco Unitario,Instituicao\n"
+        b"15/03/2026,VALE3,Acao,Compra,10,60.0,Banco Inter\n"
+    )
+    upload_ww_ok = UploadFile(filename="ww.csv", file=io.BytesIO(ww_csv))
+    res_ww = run_coro(
+        import_controller.import_spreadsheet_file(
+            upload_ww_ok, template="wealth_watcher", mode="merge"
+        )
+    )
+    assert res_ww["inserted"] == 1
+
+    upload_ww_err = UploadFile(
+        filename="ww_bad.csv", file=io.BytesIO(b"Data,Ativo\n15/03/2026,X\n")
+    )
+    with pytest.raises(HTTPException) as exc_ww_struct:
+        run_coro(
+            import_controller.import_spreadsheet_file(
+                upload_ww_err, template="wealth_watcher", mode="merge"
+            )
+        )
+    assert exc_ww_struct.value.status_code == 400
+    assert isinstance(exc_ww_struct.value.detail, dict)
+    assert "errors" in exc_ww_struct.value.detail
+
+    upload_ww_plain = UploadFile(filename="ww.txt", file=io.BytesIO(b"nope"))
+    with pytest.raises(HTTPException) as exc_ww_plain:
+        run_coro(
+            import_controller.import_spreadsheet_file(
+                upload_ww_plain, template="wealth_watcher", mode="merge"
+            )
+        )
+    assert exc_ww_plain.value.status_code == 400
+    assert isinstance(exc_ww_plain.value.detail, str)
+
+
+def test_rename_position_controller_endpoints(seeded_db: Path) -> None:
+    """Verify PUT /api/positions/rename success, 404, and 400 responses."""
+    _ = seeded_db
+    with pytest.raises(HTTPException) as exc_nf:
+        portfolio_controller.rename_position(
+            RenameAssetPayload(product="Nao Existe", new_name="Novo Nome")
+        )
+    assert exc_nf.value.status_code == 404
+
+    with pytest.raises(HTTPException) as exc_blk:
+        portfolio_controller.rename_position(
+            RenameAssetPayload(product="Bitcoin", new_name="Meu BTC")
+        )
+    assert exc_blk.value.status_code == 400
+
+    res = portfolio_controller.rename_position(
+        RenameAssetPayload(
+            product="RDB NUBANK (120% do CDI)",
+            new_name="Caixinha Nubank (120% do CDI)",
+        )
+    )
+    assert res["product"] == "Caixinha Nubank (120% do CDI)"
+    assert res["updated_transactions"] >= 1
 
 
 def test_controller_input_validation_and_upload_limit(
