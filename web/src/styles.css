@@ -616,6 +616,34 @@ tbody tr:hover {
   background: var(--bg-surface-hover);
 }
 
+tbody tr.group-row {
+  background: var(--bg-surface-elevated);
+}
+
+tbody tr.group-row:hover {
+  background: var(--bg-surface-hover);
+}
+
+tbody tr.group-child-row {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 30%, transparent);
+}
+
+tbody tr.group-child-row:hover {
+  background: var(--bg-surface-hover);
+}
+
+tbody tr.group-child-row td:first-child {
+  padding-left: 36px;
+}
+
+.group-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
 .asset-cell {
   display: flex;
   align-items: center;
@@ -756,8 +784,9 @@ tbody tr:hover {
 }
 
 .drawer {
-  width: 100%;
-  max-width: 560px;
+  width: 50vw;
+  min-width: 560px;
+  max-width: 960px;
   height: 100vh;
   overflow-y: auto;
   background: var(--bg-surface);
@@ -878,6 +907,10 @@ tbody tr:hover {
   }
   .kpi-grid {
     grid-template-columns: 1fr;
+  }
+  .drawer {
+    width: 100%;
+    min-width: 0;
   }
   .mobile-nav {
     display: flex;

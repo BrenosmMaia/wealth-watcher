@@ -33,14 +33,23 @@ async function request(path, options = {}) {
   });
   if (!res.ok) {
     let message = `Erro ${res.status}`;
+    let details = null;
     try {
       const data = await res.json();
-      if (data?.detail) message = data.detail;
+      if (data?.detail) {
+        if (typeof data.detail === 'string') {
+          message = data.detail;
+        } else if (typeof data.detail === 'object') {
+          message = data.detail.message || message;
+          details = data.detail.errors || null;
+        }
+      }
     } catch {
       // ignore
     }
     const err = new Error(message);
     err.status = res.status;
+    err.details = details;
     throw err;
   }
   return res.json();
@@ -60,6 +69,13 @@ export const api = {
 
   getPositionDetail: (product) =>
     request(`/positions/detail?product=${encodeURIComponent(product)}`),
+
+  renameAsset: (product, newName) =>
+    request('/positions/rename', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ product, new_name: newName }),
+    }),
 
   setPriceOverride: (product, price) =>
     request('/prices', {
@@ -136,6 +152,17 @@ export const api = {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+  },
+
+  importSpreadsheet: (file, template = 'wealth_watcher', mode = 'merge') => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('template', template);
+    form.append('mode', mode);
+    return request('/import/spreadsheet', {
+      method: 'POST',
+      body: form,
+    });
   },
 
   importKinvo: (file, mode = 'merge') => {

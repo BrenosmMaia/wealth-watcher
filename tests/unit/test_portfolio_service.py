@@ -7,9 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from wealth_watcher.models.domain import AssetState, Lot, ResourceNotFoundError
-from wealth_watcher.models.schemas import PriceOverridePayload, TargetItem, TargetsPayload
-from wealth_watcher.repositories import TransactionRepository
+from wealth_watcher.models.domain import AssetState, Lot, ResourceNotFoundError, ValidationError
+from wealth_watcher.models.schemas import (
+    PriceOverridePayload,
+    RenameAssetPayload,
+    TargetItem,
+    TargetsPayload,
+)
+from wealth_watcher.repositories import PriceRepository, TransactionRepository
 from wealth_watcher.services.portfolio_service import (
     MAX_EVOLUTION_MONTHS,
     PortfolioService,
@@ -306,8 +311,8 @@ def test_asset_hierarchy_classification_and_filtering(isolated_db: Path) -> None
         "Fundos de Renda Fixa",
     )
     assert classify_asset_hierarchy("FUNDO MULTIMERCADO ALPHA", "Fundo") == (
-        "Fundos",
-        "Multimercado",
+        "Renda Variável",
+        "Fundo Multimercado",
     )
     assert classify_asset_hierarchy("Dólar", "Moeda") == ("Moedas", "Moedas")
     assert classify_asset_hierarchy("Ouro Físico", "Commodities") == ("Outros", "Commodities")
@@ -355,3 +360,79 @@ def test_asset_hierarchy_classification_and_filtering(isolated_db: Path) -> None
     filtered_sub = svc.list_positions(asset_subcategory="Prefixada")
     assert len(filtered_sub["positions"]) == 1
     assert filtered_sub["positions"][0]["asset_category"] == "Renda Fixa"
+
+
+@pytest.mark.unit
+def test_rename_freeform_asset_and_restrictions(isolated_db: Path) -> None:
+    """Verify renaming free-form assets (with/without price override) and blocking market assets."""
+    _ = isolated_db
+    tx_repo = TransactionRepository()
+    price_repo = PriceRepository()
+    tx_repo.create(
+        {
+            "date": "2026-01-10",
+            "product": "CDB Inter (110% CDI)",
+            "asset_type": "Renda Fixa Pós-Fixada",
+            "institution": "Banco Inter",
+            "operation": "Aplicação",
+            "quantity": 1.0,
+            "unit_price": 1000.0,
+            "total_value": 1000.0,
+            "cost": 0.0,
+            "source_hash": "ren-1",
+        }
+    )
+    tx_repo.create(
+        {
+            "date": "2026-01-11",
+            "product": "PETR4",
+            "asset_type": "Ação",
+            "institution": "Banco Inter",
+            "operation": "Aplicação",
+            "quantity": 10.0,
+            "unit_price": 38.0,
+            "total_value": 380.0,
+            "cost": 0.0,
+            "source_hash": "ren-2",
+        }
+    )
+    svc = PortfolioService()
+
+    # Blank / identical / missing / market-traded errors
+    with pytest.raises(ValidationError, match="nome válido"):
+        svc.rename_asset(RenameAssetPayload(product="CDB Inter (110% CDI)", new_name="   "))
+    with pytest.raises(ValidationError, match="diferente"):
+        svc.rename_asset(
+            RenameAssetPayload(product="CDB Inter (110% CDI)", new_name="CDB Inter (110% CDI)")
+        )
+    with pytest.raises(ResourceNotFoundError, match="não encontrado"):
+        svc.rename_asset(RenameAssetPayload(product="Inexistente", new_name="Outro"))
+    with pytest.raises(ValidationError, match="bolsa"):
+        svc.rename_asset(RenameAssetPayload(product="PETR4", new_name="Petrobras"))
+
+    # Rename without price override
+    res1 = svc.rename_asset(
+        RenameAssetPayload(
+            product="CDB Inter (110% CDI)", new_name="CDB  Inter  Liquidez (110% CDI)"
+        )
+    )
+    assert res1["product"] == "CDB Inter Liquidez (110% CDI)"
+    assert res1["updated_transactions"] == 1
+
+    # Rename with existing price override migrates override to new name
+    price_repo.upsert(
+        product="CDB Inter Liquidez (110% CDI)",
+        price=1050.0,
+        source="manual",
+        updated_at="2026-02-01",
+    )
+    res2 = svc.rename_asset(
+        RenameAssetPayload(
+            product="CDB Inter Liquidez (110% CDI)",
+            new_name="CDB Inter Reserva (110% CDI)",
+        )
+    )
+    assert res2["product"] == "CDB Inter Reserva (110% CDI)"
+    overrides = price_repo.get_all()
+    assert "CDB Inter Liquidez (110% CDI)" not in overrides
+    assert overrides["CDB Inter Reserva (110% CDI)"]["price"] == 1050.0

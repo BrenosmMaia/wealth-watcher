@@ -1,4 +1,4 @@
-import { RotateCcw, Save, X } from 'lucide-react';
+import { Check, Pencil, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   CartesianGrid,
@@ -18,11 +18,14 @@ import {
   getOperationBadgeClass,
 } from '../utils/format';
 
-export default function AssetDetailDrawer({ product, hideValues, onClose, onRefresh, notify }) {
+const NON_RENAMABLE_TYPES = new Set(['Ação', 'FII', 'BDR', 'ETF', 'Criptomoeda']);
+
+export default function AssetDetailDrawer({ product, hideValues, onClose, onRenamed, notify }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [priceInput, setPriceInput] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [renaming, setRenaming] = useState(false);
 
   const loadDetail = useCallback(async () => {
     if (!product) return;
@@ -30,7 +33,6 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRefr
     try {
       const res = await api.getPositionDetail(product);
       setDetail(res);
-      setPriceInput(String(Number(res.position.current_price || 0).toFixed(2)));
     } catch (err) {
       notify(err.message, 'error');
       onClose();
@@ -40,46 +42,50 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRefr
   }, [product, notify, onClose]);
 
   useEffect(() => {
-    if (product) loadDetail();
+    if (product) {
+      setEditingName(false);
+      loadDetail();
+    }
   }, [product, loadDetail]);
 
   if (!product) return null;
 
-  const handleSavePrice = async (e) => {
+  const pos = detail?.position;
+  const canRename = Boolean(pos && !NON_RENAMABLE_TYPES.has(pos.asset_type));
+
+  const startRename = () => {
+    setNameDraft(product);
+    setEditingName(true);
+  };
+
+  const cancelRename = () => {
+    setEditingName(false);
+    setNameDraft('');
+  };
+
+  const commitRename = async (e) => {
     e.preventDefault();
-    const val = Number(String(priceInput).replace(',', '.'));
-    if (!Number.isFinite(val) || val <= 0) {
-      notify('Informe um preço válido', 'error');
+    const trimmed = nameDraft.trim().replace(/\s+/g, ' ');
+    if (!trimmed) {
+      notify('Informe um nome válido para o ativo', 'error');
       return;
     }
-    setSaving(true);
+    if (trimmed === product) {
+      setEditingName(false);
+      return;
+    }
+    setRenaming(true);
     try {
-      await api.setPriceOverride(product, val);
-      await onRefresh();
-      await loadDetail();
-      notify('Cotação atualizada', 'success');
+      const res = await api.renameAsset(product, trimmed);
+      setEditingName(false);
+      notify('Nome do ativo atualizado com sucesso!', 'success');
+      if (onRenamed) onRenamed(res.product);
     } catch (err) {
       notify(err.message, 'error');
     } finally {
-      setSaving(false);
+      setRenaming(false);
     }
   };
-
-  const handleResetPrice = async () => {
-    setSaving(true);
-    try {
-      await api.deletePriceOverride(product);
-      await onRefresh();
-      await loadDetail();
-      notify('Cotação restaurada para automático', 'success');
-    } catch (err) {
-      notify(err.message, 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const pos = detail?.position;
 
   return (
     <div className="drawer-overlay" onClick={onClose}>
@@ -112,9 +118,56 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRefr
               {pos?.ticker && <span className="badge badge-accent">{pos.ticker}</span>}
               {pos && !pos.is_open && <span className="badge badge-neg">Encerrado</span>}
             </div>
-            <h2 style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              {pos?.short_name || product}
-            </h2>
+            {editingName ? (
+              <form
+                onSubmit={commitRename}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}
+              >
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 220, padding: '6px 10px', fontSize: 14 }}
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') cancelRename();
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-sm btn-primary"
+                  disabled={renaming}
+                  title="Salvar novo nome"
+                >
+                  <Check size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  disabled={renaming}
+                  onClick={cancelRename}
+                  title="Cancelar"
+                >
+                  <X size={14} />
+                </button>
+              </form>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <h2 style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.02em' }}>
+                  {pos?.short_name || product}
+                </h2>
+                {canRename && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: 4 }}
+                    title="Renomear ativo"
+                    onClick={startRename}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                )}
+              </div>
+            )}
             <p className="text-muted" style={{ fontSize: 12, marginTop: 3 }}>
               {product} · {pos?.institution}
             </p>
@@ -161,60 +214,20 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRefr
                   {formatBRL(pos.avg_price, hideValues)}
                 </div>
                 <div className="text-muted" style={{ fontSize: 11.5 }}>
-                  Atual: {formatBRL(pos.current_price, hideValues)} ({pos.price_source_label})
+                  Custo médio por unidade
                 </div>
               </div>
 
               <div className="kpi-card" style={{ padding: 14 }}>
-                <div className="kpi-top">Realizado & Proventos</div>
+                <div className="kpi-top">Preço Atual</div>
                 <div className="mono" style={{ fontSize: 17, fontWeight: 700 }}>
-                  {formatBRL(pos.realized_pnl + pos.dividends_received, hideValues)}
+                  {formatBRL(pos.current_price, hideValues)}
                 </div>
                 <div className="text-muted" style={{ fontSize: 11.5 }}>
-                  Vendas: {formatBRL(pos.realized_pnl, hideValues)} · Div:{' '}
-                  {formatBRL(pos.dividends_received, hideValues)}
+                  Fonte: {pos.price_source_label}
                 </div>
               </div>
             </div>
-
-            {pos.is_open && (
-              <form
-                onSubmit={handleSavePrice}
-                style={{
-                  background: 'var(--bg-surface-elevated)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 12,
-                  padding: 14,
-                  display: 'flex',
-                  alignItems: 'flex-end',
-                  gap: 10,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div className="form-field" style={{ flex: 1, minWidth: 160 }}>
-                  <label htmlFor="drawer-manual-price">Atualizar Preço Unitário Manual (R$)</label>
-                  <input
-                    id="drawer-manual-price"
-                    className="input mono"
-                    value={priceInput}
-                    onChange={(e) => setPriceInput(e.target.value)}
-                  />
-                </div>
-                <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
-                  <Save size={14} /> Salvar
-                </button>
-                {(pos.price_source === 'manual' || pos.price_source === 'market') && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={saving}
-                    onClick={handleResetPrice}
-                  >
-                    <RotateCcw size={14} /> Auto
-                  </button>
-                )}
-              </form>
-            )}
 
             {detail.avg_history?.length >= 2 && (
               <div

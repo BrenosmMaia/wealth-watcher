@@ -15,6 +15,7 @@ from wealth_watcher.services import market_service
 from wealth_watcher.services.market_service import (
     MarketService,
     _fetch_coingecko_brl,
+    _fetch_ipca_12m,
     _fetch_selic_cdi,
     _fetch_usd_brl,
     _fetch_yahoo_price,
@@ -101,6 +102,18 @@ def test_individual_fetchers_success_and_error_branches() -> None:
     assert run_coro(_fetch_selic_cdi(client_selic_bad)) is None
     assert run_coro(_fetch_selic_cdi(client_err)) is None
 
+    # IPCA 12m: 200 ok, out-of-range ignored, non-200, and HTTP error
+    client_ipca = cast(
+        httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "4.83"}]))
+    )
+    assert run_coro(_fetch_ipca_12m(client_ipca)) == 4.83
+    client_ipca_bad = cast(
+        httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "250.0"}]))
+    )
+    assert run_coro(_fetch_ipca_12m(client_ipca_bad)) is None
+    assert run_coro(_fetch_ipca_12m(client_404)) is None
+    assert run_coro(_fetch_ipca_12m(client_err)) is None
+
 
 def test_market_service_sync_online_and_offline(
     isolated_db: Path, monkeypatch: pytest.MonkeyPatch
@@ -133,21 +146,19 @@ def test_market_service_sync_online_and_offline(
         product="Bitcoin", price=420000.0, source="manual", updated_at="2026-11-01"
     )
 
+    routes: tuple[tuple[str, Any], ...] = (
+        ("sgs.13522", [{"valor": "4.83"}]),
+        ("bcb.gov.br", [{"valor": "13.75"}]),
+        ("awesomeapi", {"USDBRL": {"bid": "5.90"}}),
+        ("coingecko", {"bitcoin": {"brl": 510000.0}}),
+        ("ETH-BRL", {"chart": {"result": [{"meta": {"regularMarketPrice": 19000.0}}]}}),
+        ("OBTC3.SA", {"chart": {"result": [{"meta": {"regularMarketPrice": 11.25}}]}}),
+    )
+
     def _online_handler(url: str) -> _FakeResponse:
-        if "bcb.gov.br" in url:
-            return _FakeResponse(200, [{"valor": "13.75"}])
-        if "awesomeapi" in url:
-            return _FakeResponse(200, {"USDBRL": {"bid": "5.90"}})
-        if "coingecko" in url:
-            return _FakeResponse(200, {"bitcoin": {"brl": 510000.0}})
-        if "ETH-BRL" in url:
-            return _FakeResponse(
-                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 19000.0}}]}}
-            )
-        if "OBTC3.SA" in url:
-            return _FakeResponse(
-                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 11.25}}]}}
-            )
+        for needle, payload in routes:
+            if needle in url:
+                return _FakeResponse(200, payload)
         return _FakeResponse(404)
 
     monkeypatch.setattr(
@@ -161,6 +172,7 @@ def test_market_service_sync_online_and_offline(
     assert report["updated_count"] == 4
     assert report["failed_count"] == 0
     assert report["benchmarks"]["cdi_annual"] == 13.65
+    assert report["benchmarks"]["ipca_annual"] == 4.83
     assert report["benchmarks"]["usd_brl"] == 5.9
 
     prices = PriceRepository().get_all()

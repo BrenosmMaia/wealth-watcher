@@ -58,7 +58,7 @@ ASSET_SUBCATEGORY_COLORS: dict[str, str] = {
     "Ações": "#8B5CF6",
     "Fundos de Ações": "#6366F1",
     "FIIs": "#F97316",
-    "Multimercado": "#818CF8",
+    "Fundo Multimercado": "#818CF8",
     "Moedas": "#14B8A6",
     "Outros": "#94A3B8",
 }

@@ -1,9 +1,13 @@
 import { Activity, Award, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -27,6 +31,14 @@ const SERIES_CONFIG = [
   { key: 'sp500', label: 'S&P 500', color: '#ec4899', width: 1.8 },
 ];
 
+const DEFAULT_BAR_SERIES = {
+  portfolio: true,
+  cdi: false,
+  ipca: false,
+  ibov: false,
+  sp500: false,
+};
+
 const SOURCE_LABELS = {
   live: 'Mercado (Yahoo)',
   configured: 'Taxa configurada',
@@ -36,6 +48,177 @@ const SOURCE_LABELS = {
 function formatRatio(value) {
   if (value === null || value === undefined || Number.isNaN(value)) return '0,00';
   return Number(value).toFixed(2).replace('.', ',');
+}
+
+function buildMonthlyBarData(monthlyTable, limit = 10) {
+  return monthlyTable
+    .slice(0, limit)
+    .reverse()
+    .map((row) => ({
+      key: row.month,
+      label: row.label,
+      portfolio: row.portfolio_pct,
+      cdi: row.cdi_pct,
+      ipca: row.ipca_pct,
+      ibov: row.ibov_pct,
+      sp500: row.sp500_pct,
+    }));
+}
+
+function buildYearlyBarData(monthlyTable) {
+  const chronological = [...monthlyTable].reverse();
+  const byYear = new Map();
+
+  for (const row of chronological) {
+    const year = String(row.month || '').slice(0, 4);
+    if (!year) continue;
+    if (!byYear.has(year)) {
+      byYear.set(year, {
+        key: year,
+        label: year,
+        portfolio: 1,
+        cdi: 1,
+        ipca: 1,
+        ibov: 1,
+        sp500: 1,
+      });
+    }
+    const acc = byYear.get(year);
+    acc.portfolio *= 1 + Number(row.portfolio_pct || 0) / 100;
+    acc.cdi *= 1 + Number(row.cdi_pct || 0) / 100;
+    acc.ipca *= 1 + Number(row.ipca_pct || 0) / 100;
+    acc.ibov *= 1 + Number(row.ibov_pct || 0) / 100;
+    acc.sp500 *= 1 + Number(row.sp500_pct || 0) / 100;
+  }
+
+  return Array.from(byYear.values()).map((acc) => ({
+    key: acc.key,
+    label: acc.label,
+    portfolio: Number(((acc.portfolio - 1) * 100).toFixed(2)),
+    cdi: Number(((acc.cdi - 1) * 100).toFixed(2)),
+    ipca: Number(((acc.ipca - 1) * 100).toFixed(2)),
+    ibov: Number(((acc.ibov - 1) * 100).toFixed(2)),
+    sp500: Number(((acc.sp500 - 1) * 100).toFixed(2)),
+  }));
+}
+
+function ReturnBarChartCard({
+  title,
+  subtitle,
+  emptyMessage,
+  chartData,
+  visibleSeries,
+  onToggleSeries,
+}) {
+  const hasBenchmarks = SERIES_CONFIG.some((s) => s.key !== 'portfolio' && visibleSeries[s.key]);
+
+  return (
+    <div className="card">
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 12,
+          marginBottom: 16,
+        }}
+      >
+        <div>
+          <h3 className="card-title">{title}</h3>
+          <p className="card-sub">{subtitle}</p>
+        </div>
+        <div className="filter-bar">
+          {SERIES_CONFIG.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onToggleSeries(s.key)}
+              style={{
+                opacity: visibleSeries[s.key] ? 1 : 0.42,
+                borderColor: visibleSeries[s.key] ? s.color : undefined,
+              }}
+            >
+              <span className="asset-dot" style={{ background: s.color }} />
+              <span>{s.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {chartData.length === 0 ? (
+        <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-secondary)' }}>
+          {emptyMessage}
+        </div>
+      ) : (
+        <div style={{ width: '100%', height: 300 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+              <CartesianGrid
+                strokeDasharray="3 3"
+                stroke="rgba(148,163,184,0.14)"
+                vertical={false}
+              />
+              <XAxis
+                dataKey="label"
+                tick={{ fill: '#cbd5e1', fontSize: 11 }}
+                axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+              />
+              <YAxis
+                tickFormatter={(v) => `${v}%`}
+                tick={{ fill: '#cbd5e1', fontSize: 11 }}
+                axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+                width={56}
+              />
+              <ReferenceLine y={0} stroke="rgba(148,163,184,0.35)" />
+              <Tooltip
+                cursor={{ fill: 'rgba(148,163,184,0.08)' }}
+                contentStyle={{
+                  background: 'var(--bg-surface-elevated)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: 10,
+                  color: 'var(--text-primary)',
+                }}
+                formatter={(value, name) => {
+                  const cfg = SERIES_CONFIG.find((c) => c.key === name);
+                  return [formatPct(value, true), cfg?.label || name];
+                }}
+              />
+              {SERIES_CONFIG.map((s) => {
+                if (!visibleSeries[s.key]) return null;
+                if (s.key === 'portfolio' && !hasBenchmarks) {
+                  return (
+                    <Bar
+                      key={s.key}
+                      dataKey={s.key}
+                      name={s.key}
+                      radius={[5, 5, 0, 0]}
+                      maxBarSize={44}
+                    >
+                      {chartData.map((entry) => (
+                        <Cell key={entry.key} fill={entry.portfolio >= 0 ? '#10b981' : '#f43f5e'} />
+                      ))}
+                    </Bar>
+                  );
+                }
+                return (
+                  <Bar
+                    key={s.key}
+                    dataKey={s.key}
+                    name={s.key}
+                    fill={s.color}
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={32}
+                  />
+                );
+              })}
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function PerformanceView({ refreshKey }) {
@@ -50,6 +233,8 @@ export default function PerformanceView({ refreshKey }) {
     ibov: true,
     sp500: true,
   });
+  const [monthlyBarSeries, setMonthlyBarSeries] = useState(DEFAULT_BAR_SERIES);
+  const [yearlyBarSeries, setYearlyBarSeries] = useState(DEFAULT_BAR_SERIES);
 
   const loadPerformance = useCallback(async () => {
     setLoading(true);
@@ -74,6 +259,20 @@ export default function PerformanceView({ refreshKey }) {
     setVisibleSeries((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const toggleMonthlyBarSeries = (key) => {
+    if (key === 'portfolio') return;
+    setMonthlyBarSeries((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleYearlyBarSeries = (key) => {
+    if (key === 'portfolio') return;
+    setYearlyBarSeries((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const monthlyTable = data?.monthly_table || [];
+  const monthlyBarData = useMemo(() => buildMonthlyBarData(monthlyTable, 10), [monthlyTable]);
+  const yearlyBarData = useMemo(() => buildYearlyBarData(monthlyTable), [monthlyTable]);
+
   if (loading && !data) {
     return (
       <div
@@ -96,7 +295,6 @@ export default function PerformanceView({ refreshKey }) {
   const metrics = data?.metrics || {};
   const benchmarks = data?.benchmarks || [];
   const series = data?.series || [];
-  const monthlyTable = data?.monthly_table || [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -367,46 +565,23 @@ export default function PerformanceView({ refreshKey }) {
         </div>
       </div>
 
-      <div className="card">
-        <h3 className="card-title">Rentabilidade Mensal Detalhada</h3>
-        <p className="card-sub" style={{ marginBottom: 14 }}>
-          Retorno mês a mês da carteira frente aos principais benchmarks
-        </p>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Mês</th>
-                <th className="num">Carteira</th>
-                <th className="num">CDI</th>
-                <th className="num">IPCA</th>
-                <th className="num">IBOVESPA</th>
-                <th className="num">S&amp;P 500</th>
-                <th className="num">Excesso vs CDI</th>
-              </tr>
-            </thead>
-            <tbody>
-              {monthlyTable.map((row) => (
-                <tr key={row.month}>
-                  <td>
-                    <strong>{row.label}</strong>
-                  </td>
-                  <td className={`num ${row.portfolio_pct >= 0 ? 'text-pos' : 'text-neg'}`}>
-                    <strong>{formatPct(row.portfolio_pct, true)}</strong>
-                  </td>
-                  <td className="num">{formatPct(row.cdi_pct, true)}</td>
-                  <td className="num">{formatPct(row.ipca_pct, true)}</td>
-                  <td className="num">{formatPct(row.ibov_pct, true)}</td>
-                  <td className="num">{formatPct(row.sp500_pct, true)}</td>
-                  <td className={`num ${row.excess_cdi_pct >= 0 ? 'text-pos' : 'text-neg'}`}>
-                    {formatPct(row.excess_cdi_pct, true)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <ReturnBarChartCard
+        title="Rentabilidade Mensal (Últimos 10 Meses)"
+        subtitle="Clique nos benchmarks para comparar as barras de cada mês"
+        emptyMessage="Sem histórico mensal suficiente para exibir o gráfico."
+        chartData={monthlyBarData}
+        visibleSeries={monthlyBarSeries}
+        onToggleSeries={toggleMonthlyBarSeries}
+      />
+
+      <ReturnBarChartCard
+        title="Rentabilidade por Ano"
+        subtitle="Retorno composto anual — clique nos benchmarks para comparar ano a ano"
+        emptyMessage="Sem histórico anual suficiente para exibir o gráfico."
+        chartData={yearlyBarData}
+        visibleSeries={yearlyBarSeries}
+        onToggleSeries={toggleYearlyBarSeries}
+      />
     </div>
   );
 }

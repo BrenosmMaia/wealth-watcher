@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import logging
 import math
 import re
+import unicodedata
 import zipfile
 from collections import Counter
 from datetime import UTC, datetime
@@ -27,6 +29,77 @@ MAX_XLSX_BYTES = 10 * 1024 * 1024
 MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_XLSX_ENTRIES = 256
 MAX_XLSX_ROWS = 50_000
+MAX_REPORTED_ERRORS = 25
+
+WW_REQUIRED_COLUMNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("date", "Data", ("data",)),
+    ("product", "Ativo", ("ativo", "produto", "ticker")),
+    ("asset_type", "Tipo", ("tipo", "classe", "categoria")),
+    ("operation", "Operação", ("operacao", "descricao")),
+    ("quantity", "Quantidade", ("quantidade", "qtd", "qtde")),
+    ("unit_price", "Preço Unitário", ("preco unitario", "preco", "valor unitario", "valor")),
+    ("institution", "Instituição", ("instituicao", "corretora", "banco")),
+)
+
+WW_OPTIONAL_COLUMNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("rate", "Taxa", ("taxa", "rentabilidade", "taxa contratada", "indexador")),
+    ("cost", "Taxas", ("taxas", "custo", "custos", "corretagem")),
+    ("total_value", "Valor Total", ("valor total", "total")),
+)
+
+WW_ASSET_TYPE_ALIASES: dict[str, str] = {
+    "acao": "Ação",
+    "acoes": "Ação",
+    "fii": "FII",
+    "fiis": "FII",
+    "fundo imobiliario": "FII",
+    "bdr": "BDR",
+    "bdrs": "BDR",
+    "etf": "ETF",
+    "etfs": "ETF",
+    "cripto": "Criptomoeda",
+    "criptomoeda": "Criptomoeda",
+    "criptomoedas": "Criptomoeda",
+    "tesouro": "Tesouro Direto",
+    "tesouro direto": "Tesouro Direto",
+    "renda fixa pos-fixada": "Renda Fixa Pós-Fixada",
+    "renda fixa pos fixada": "Renda Fixa Pós-Fixada",
+    "pos-fixada": "Renda Fixa Pós-Fixada",
+    "pos fixada": "Renda Fixa Pós-Fixada",
+    "renda fixa pre-fixada": "Renda Fixa Pré Fixada",
+    "renda fixa pre fixada": "Renda Fixa Pré Fixada",
+    "pre-fixada": "Renda Fixa Pré Fixada",
+    "pre fixada": "Renda Fixa Pré Fixada",
+    "fundo": "Fundo",
+    "fundos": "Fundo",
+    "fundo multimercado": "Fundo",
+    "fundo de acoes": "Fundo",
+    "fundo de renda fixa": "Fundo",
+    "moeda": "Moeda",
+    "moedas": "Moeda",
+    "outros": "Outros",
+    "outro": "Outros",
+}
+
+WW_OPERATION_ALIASES: dict[str, str] = {
+    "compra": "Aplicação",
+    "aplicacao": "Aplicação",
+    "venda": "Resgate",
+    "resgate": "Resgate",
+    "dividendo": "Dividendo",
+    "dividendos": "Dividendo",
+    "jcp": "JCP",
+    "rendimento": "Rendimento",
+    "rendimentos": "Rendimento",
+}
+
+WW_ALLOWED_TYPES_HINT = (
+    "Use um dos tipos aceitos: Ação, FII, BDR, ETF, Criptomoeda, Tesouro Direto, "
+    "Renda Fixa Pós-Fixada, Renda Fixa Pré Fixada, Fundo, Moeda ou Outros."
+)
+WW_ALLOWED_OPS_HINT = (
+    "Use Compra, Venda, Dividendo, JCP, Rendimento ou Desdobramento (ex.: Desdobramento 1 para 2)."
+)
 
 
 def normalize_institution(raw: object) -> str:
@@ -297,6 +370,410 @@ def parse_kinvo_xlsx(source: Path | bytes) -> list[dict[str, Any]]:
         wb.close()
 
 
+def _normalize_key(raw: object) -> str:
+    text = re.sub(r"\s+", " ", str(raw or "").strip()).lower()
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _make_row_error(
+    *,
+    row: int | None,
+    column: str,
+    value: object,
+    reason: str,
+    hint: str,
+) -> dict[str, Any]:
+    return {
+        "row": row,
+        "column": column,
+        "value": "" if value is None else str(value).strip(),
+        "reason": reason,
+        "hint": hint,
+    }
+
+
+def _read_csv_rows(raw_bytes: bytes) -> list[tuple[object, ...]]:
+    if len(raw_bytes) > MAX_XLSX_BYTES:
+        raise ValidationError("Arquivo excede o limite máximo permitido de 10 MB")
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1")
+
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return []
+    first_line = lines[0]
+    delimiter = ";" if first_line.count(";") > first_line.count(",") else ","
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    rows: list[tuple[object, ...]] = []
+    for idx, row in enumerate(reader, start=1):
+        if idx > MAX_XLSX_ROWS + 1:
+            raise ValidationError(f"Planilha excede o limite máximo de {MAX_XLSX_ROWS} linhas")
+        rows.append(tuple(row))
+    return rows
+
+
+def _read_xlsx_rows(raw_bytes: bytes) -> list[tuple[object, ...]]:
+    _validate_xlsx_archive(raw_bytes)
+    wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
+    try:
+        ws = wb.active
+        if ws is None:
+            return []
+        rows: list[tuple[object, ...]] = []
+        for idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+            if idx > MAX_XLSX_ROWS + 1:
+                raise ValidationError(f"Planilha excede o limite máximo de {MAX_XLSX_ROWS} linhas")
+            rows.append(tuple(row))
+        return rows
+    finally:
+        wb.close()
+
+
+def _resolve_ww_columns(raw_header: tuple[object, ...]) -> dict[str, int]:
+    header_map = {
+        _normalize_key(cell): idx for idx, cell in enumerate(raw_header) if str(cell or "").strip()
+    }
+    resolved: dict[str, int] = {}
+    missing_errors: list[dict[str, Any]] = []
+
+    for field, label, aliases in WW_REQUIRED_COLUMNS:
+        idx = next((header_map[a] for a in aliases if a in header_map), None)
+        if idx is None:
+            missing_errors.append(
+                _make_row_error(
+                    row=1,
+                    column=label,
+                    value="",
+                    reason=f"Coluna obrigatória '{label}' não encontrada no cabeçalho.",
+                    hint=f"Adicione a coluna '{label}' na primeira linha da planilha.",
+                )
+            )
+        else:
+            resolved[field] = idx
+
+    if missing_errors:
+        names = ", ".join(err["column"] for err in missing_errors)
+        raise ValidationError(
+            f"Cabeçalho inválido: faltam as colunas obrigatórias ({names}).",
+            errors=missing_errors,
+        )
+
+    for field, _label, aliases in WW_OPTIONAL_COLUMNS:
+        idx = next((header_map[a] for a in aliases if a in header_map), None)
+        if idx is not None:
+            resolved[field] = idx
+
+    return resolved
+
+
+def _parse_ww_optional_number(
+    raw: object,
+    *,
+    row_num: int,
+    column: str,
+    errors: list[dict[str, Any]],
+) -> float:
+    if raw is None or str(raw).strip() == "":
+        return 0.0
+    try:
+        val = parse_number(raw)
+    except ValueError:
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column=column,
+                value=raw,
+                reason=f"Valor numérico inválido em '{column}': {raw!r}.",
+                hint="Use apenas números (ex.: 15,90 ou 15.90).",
+            )
+        )
+        return 0.0
+    if val < 0:
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column=column,
+                value=raw,
+                reason=f"'{column}' não pode ser negativo.",
+                hint="Informe um valor maior ou igual a zero.",
+            )
+        )
+        return 0.0
+    return val
+
+
+def _apply_ww_rate(product: str, asset_type: str, raw_rate: object) -> str:
+    rate_text = re.sub(r"\s+", " ", str(raw_rate or "").strip())
+    if not rate_text or not product:
+        return product
+    prod_low = product.lower()
+    rate_low = rate_text.lower()
+    if asset_type == "Renda Fixa Pós-Fixada" and "cdi" not in prod_low:
+        suffix = rate_text if "cdi" in rate_low else f"{rate_text.rstrip('%').strip()}% CDI"
+        return f"{product} ({suffix})"
+    if asset_type == "Renda Fixa Pré Fixada" and "a.a" not in prod_low:
+        suffix = rate_text if "a.a" in rate_low else f"{rate_text.rstrip('%').strip()}% a.a."
+        return f"{product} ({suffix})"
+    return product
+
+
+def _validate_ww_core_fields(
+    row: tuple[object, ...],
+    cols: dict[str, int],
+    row_num: int,
+    errors: list[dict[str, Any]],
+) -> tuple[str, str, str, str, str]:
+    def _cell(field: str) -> object:
+        idx = cols.get(field)
+        return row[idx] if idx is not None and idx < len(row) else None
+
+    raw_date = _cell("date")
+    date_iso = ""
+    if raw_date is None or str(raw_date).strip() == "":
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column="Data",
+                value=raw_date,
+                reason="Data não informada.",
+                hint="Use o formato DD/MM/AAAA (ex.: 15/03/2026) ou AAAA-MM-DD.",
+            )
+        )
+    else:
+        try:
+            date_iso = normalize_date(raw_date)
+        except ValueError:
+            errors.append(
+                _make_row_error(
+                    row=row_num,
+                    column="Data",
+                    value=raw_date,
+                    reason=f"Data inválida: {raw_date!r}.",
+                    hint="Use o formato DD/MM/AAAA (ex.: 15/03/2026) ou AAAA-MM-DD.",
+                )
+            )
+
+    raw_product = _cell("product")
+    product = re.sub(r"\s+", " ", str(raw_product or "").strip())
+    if not product:
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column="Ativo",
+                value=raw_product,
+                reason="Nome ou ticker do ativo não informado.",
+                hint="Informe o ticker ou nome do ativo (ex.: PETR4, HGLG11, Tesouro IPCA+ 2029).",
+            )
+        )
+
+    raw_type = _cell("asset_type")
+    norm_type = _normalize_key(raw_type)
+    asset_type = WW_ASSET_TYPE_ALIASES.get(norm_type, "")
+    if not asset_type:
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column="Tipo",
+                value=raw_type,
+                reason=f"Tipo de ativo desconhecido: {raw_type!r}.",
+                hint=WW_ALLOWED_TYPES_HINT,
+            )
+        )
+    else:
+        product = _apply_ww_rate(product, asset_type, _cell("rate"))
+
+    raw_op = _cell("operation")
+    op_text = re.sub(r"\s+", " ", str(raw_op or "").strip())
+    norm_op = _normalize_key(op_text)
+    if norm_op in WW_OPERATION_ALIASES:
+        operation = WW_OPERATION_ALIASES[norm_op]
+    elif norm_op.startswith(("desdobramento", "grupamento")):
+        operation = op_text
+    else:
+        operation = ""
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column="Operação",
+                value=raw_op,
+                reason=f"Operação inválida: {raw_op!r}.",
+                hint=WW_ALLOWED_OPS_HINT,
+            )
+        )
+
+    raw_inst = _cell("institution")
+    inst_text = str(raw_inst or "").strip()
+    if not inst_text:
+        institution = ""
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column="Instituição",
+                value=raw_inst,
+                reason="Instituição não informada.",
+                hint="Informe a corretora ou banco (ex.: Nubank, Banco Inter, Binance).",
+            )
+        )
+    else:
+        institution = normalize_institution(inst_text)
+
+    return date_iso, product, asset_type, operation, institution
+
+
+def _validate_ww_numeric_fields(
+    row: tuple[object, ...],
+    cols: dict[str, int],
+    row_num: int,
+    operation: str,
+    errors: list[dict[str, Any]],
+) -> tuple[float, float, float, float]:
+    def _cell(field: str) -> object:
+        idx = cols.get(field)
+        return row[idx] if idx is not None and idx < len(row) else None
+
+    qty = _parse_ww_optional_number(
+        _cell("quantity"), row_num=row_num, column="Quantidade", errors=errors
+    )
+    unit_price = _parse_ww_optional_number(
+        _cell("unit_price"), row_num=row_num, column="Preço Unitário", errors=errors
+    )
+    cost = _parse_ww_optional_number(_cell("cost"), row_num=row_num, column="Taxas", errors=errors)
+    total_value = _parse_ww_optional_number(
+        _cell("total_value"), row_num=row_num, column="Valor Total", errors=errors
+    )
+
+    is_trade = operation in {"Aplicação", "Resgate"}
+    if is_trade and qty <= 0:
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column="Quantidade",
+                value=_cell("quantity"),
+                reason="Quantidade deve ser maior que zero para Compra ou Venda.",
+                hint="Informe um número positivo (ex.: 10 ou 0,005).",
+            )
+        )
+    if is_trade and unit_price <= 0 and total_value <= 0:
+        errors.append(
+            _make_row_error(
+                row=row_num,
+                column="Preço Unitário",
+                value=_cell("unit_price"),
+                reason="Preço Unitário deve ser maior que zero para Compra ou Venda.",
+                hint="Informe o preço unitário da operação (ex.: 38,50).",
+            )
+        )
+
+    is_split = "desdobramento" in operation.lower() or "grupamento" in operation.lower()
+    if total_value == 0.0 and unit_price > 0 and qty > 0 and not is_split:
+        total_value = unit_price * qty
+    elif unit_price == 0.0 and total_value > 0 and qty > 0 and not is_split:
+        unit_price = total_value / qty
+
+    return qty, unit_price, cost, total_value
+
+
+def parse_wealth_watcher_spreadsheet(filename: str, raw_bytes: bytes) -> list[dict[str, Any]]:
+    """Parse and atomically validate a Wealth Watcher ``.xlsx`` or ``.csv`` spreadsheet.
+
+    Args:
+        filename: Original uploaded filename (used to detect ``.xlsx`` vs ``.csv``).
+        raw_bytes: Raw file bytes.
+
+    Returns:
+        List of normalized transaction dictionaries ready for database import.
+
+    Raises:
+        ValidationError: If headers or any row contain validation errors.
+    """
+    ext = Path(filename).suffix.lower()
+    rows = _read_csv_rows(raw_bytes) if ext == ".csv" else _read_xlsx_rows(raw_bytes)
+    if not rows:
+        raise ValidationError(
+            "A planilha está vazia. Preencha o cabeçalho e pelo menos uma movimentação."
+        )
+
+    cols = _resolve_ww_columns(rows[0])
+    parsed: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    seen_counts: Counter[tuple[object, ...]] = Counter()
+
+    for row_num, row in enumerate(rows[1:], start=2):
+        if not any(cell is not None and str(cell).strip() != "" for cell in row):
+            continue
+
+        row_errors: list[dict[str, Any]] = []
+        date_iso, product, asset_type, operation, institution = _validate_ww_core_fields(
+            row, cols, row_num, row_errors
+        )
+        qty, unit_price, cost, total_value = _validate_ww_numeric_fields(
+            row, cols, row_num, operation, row_errors
+        )
+
+        if row_errors:
+            errors.extend(row_errors)
+            continue
+
+        base_key = (
+            date_iso,
+            product,
+            operation,
+            institution,
+            round(unit_price, 8),
+            round(qty, 8),
+            round(total_value, 4),
+        )
+        seen_counts[base_key] += 1
+        fp = make_fingerprint(
+            date=date_iso,
+            product=product,
+            operation=operation,
+            institution=institution,
+            unit_price=unit_price,
+            quantity=qty,
+            total_value=total_value,
+            occurrence=seen_counts[base_key],
+        )
+
+        parsed.append(
+            {
+                "date": date_iso,
+                "product": product,
+                "asset_type": asset_type,
+                "operation": operation,
+                "institution": institution,
+                "connection": "Wealth Watcher",
+                "unit_price": unit_price,
+                "quantity": qty,
+                "cost": cost,
+                "exchange_rate": 0.0,
+                "total_value": total_value,
+                "source_order": row_num,
+                "notes": "",
+                "fingerprint": fp,
+            }
+        )
+
+    if errors:
+        total_err = len(errors)
+        raise ValidationError(
+            f"A planilha contém {total_err} erro(s). Nenhum dado foi importado — "
+            "corrija os itens abaixo e envie novamente.",
+            errors=errors[:MAX_REPORTED_ERRORS],
+        )
+
+    if not parsed:
+        raise ValidationError(
+            "Nenhuma movimentação encontrada na planilha. "
+            "Adicione pelo menos uma linha abaixo do cabeçalho."
+        )
+
+    return parsed
+
+
 def find_default_spreadsheet() -> Path | None:
     """Locate the default Kinvo ``.xlsx`` spreadsheet in the repository root.
 
@@ -326,6 +803,51 @@ class ImporterService:
         """
         self._tx_repo = transaction_repo or TransactionRepository()
         self._price_repo = price_repo or PriceRepository()
+
+    def import_spreadsheet_bytes(
+        self,
+        *,
+        filename: str,
+        raw_bytes: bytes,
+        template: str = "wealth_watcher",
+        mode: str = "merge",
+    ) -> dict[str, Any]:
+        """Validate, parse, and import an uploaded Wealth Watcher or Kinvo spreadsheet.
+
+        Args:
+            filename: Original uploaded filename.
+            raw_bytes: Raw spreadsheet bytes.
+            template: Spreadsheet format (``"wealth_watcher"`` or ``"kinvo"``).
+            mode: Import strategy (``"merge"`` or ``"replace"``).
+
+        Returns:
+            Import summary with filename, template, mode, and row counts.
+
+        Raises:
+            ValidationError: If template, mode, file type, or contents are invalid.
+        """
+        if template not in ("wealth_watcher", "kinvo"):
+            raise ValidationError("Modelo inválido (use wealth_watcher ou kinvo)")
+        if template == "kinvo":
+            res = self.import_kinvo_bytes(filename=filename, raw_bytes=raw_bytes, mode=mode)
+            return {**res, "template": "kinvo"}
+
+        ext = Path(filename or "").suffix.lower()
+        if ext not in (".xlsx", ".csv"):
+            raise ValidationError("Envie um arquivo .xlsx ou .csv no Modelo Wealth Watcher")
+        if mode not in ("merge", "replace"):
+            raise ValidationError("Modo inválido (use merge ou replace)")
+
+        try:
+            records = parse_wealth_watcher_spreadsheet(filename, raw_bytes)
+        except ValidationError:
+            raise
+        except Exception as exc:
+            logger.warning("Failed to parse Wealth Watcher spreadsheet '%s': %s", filename, exc)
+            raise ValidationError("Erro ao ler planilha: arquivo inválido ou corrompido") from exc
+
+        result = self._tx_repo.bulk_import(records, mode=mode)
+        return {"filename": filename, "template": "wealth_watcher", "mode": mode, **result}
 
     def import_kinvo_bytes(
         self, *, filename: str, raw_bytes: bytes, mode: str = "merge"

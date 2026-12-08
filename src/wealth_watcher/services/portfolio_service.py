@@ -14,8 +14,8 @@ from wealth_watcher.core.config import (
     ASSET_SUBCATEGORY_COLORS,
     INSTITUTION_COLORS,
 )
-from wealth_watcher.models.domain import AssetState, Lot, ResourceNotFoundError
-from wealth_watcher.models.schemas import PriceOverridePayload, TargetsPayload
+from wealth_watcher.models.domain import AssetState, Lot, ResourceNotFoundError, ValidationError
+from wealth_watcher.models.schemas import PriceOverridePayload, RenameAssetPayload, TargetsPayload
 from wealth_watcher.repositories import (
     PriceRepository,
     SettingsRepository,
@@ -39,6 +39,7 @@ MAX_FIXED_ANNUAL_RATE = 200.0
 MAX_ACCRUAL_DAYS = 36525
 MAX_EVOLUTION_MONTHS = 1200
 BDR_TICKER_OVERRIDES = frozenset({"NASD11", "IVVB11", "SPXI11", "ACWI11", "WRLD11"})
+NON_RENAMABLE_ASSET_TYPES = frozenset({"Ação", "FII", "BDR", "ETF", "Criptomoeda"})
 
 
 def _classify_fixed_income(prod_low: str, type_low: str) -> tuple[str, str]:
@@ -56,7 +57,7 @@ def _classify_fund(prod_low: str) -> tuple[str, str]:
         return "Renda Variável", "Fundos de Ações"
     if "renda fixa" in prod_low or " di " in f" {prod_low} ":
         return "Renda Fixa", "Fundos de Renda Fixa"
-    return "Fundos", "Multimercado"
+    return "Renda Variável", "Fundo Multimercado"
 
 
 def classify_asset_hierarchy(product: str, asset_type: str = "") -> tuple[str, str]:
@@ -1170,3 +1171,41 @@ class PortfolioService:
         pairs = [(item.asset_type, item.target_pct) for item in payload.targets]
         self._target_repo.replace_all(pairs)
         return self.compute_rebalancing(new_deposit=0.0)
+
+    def rename_asset(self, payload: RenameAssetPayload) -> dict[str, Any]:
+        """Rename a free-form (non-market-ticker) asset across all its transactions.
+
+        Args:
+            payload: Current product name and desired new name.
+
+        Returns:
+            Dictionary with ``old_product``, ``product``, and ``updated_transactions``.
+
+        Raises:
+            ResourceNotFoundError: If no transactions exist for the current product.
+            ValidationError: If the asset type is market-traded or the new name is invalid.
+        """
+        old_name = payload.product.strip()
+        new_name = re.sub(r"\s+", " ", payload.new_name.strip())
+        if not new_name:
+            raise ValidationError("Informe um nome válido para o ativo")
+        if new_name == old_name:
+            raise ValidationError("O novo nome deve ser diferente do atual")
+
+        txs = self._tx_repo.list_by_product(old_name)
+        if not txs:
+            raise ResourceNotFoundError("Ativo não encontrado")
+
+        asset_type = str(txs[0].get("asset_type") or "")
+        if asset_type in NON_RENAMABLE_ASSET_TYPES:
+            raise ValidationError(
+                "Não é possível renomear ativos de bolsa (Ações, FIIs, BDRs, ETFs) ou criptomoedas"
+            )
+
+        updated = self._tx_repo.rename_product(old_name, new_name)
+        self._price_repo.rename_product(old_name, new_name)
+        return {
+            "old_product": old_name,
+            "product": new_name,
+            "updated_transactions": updated,
+        }

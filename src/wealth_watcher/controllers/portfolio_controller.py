@@ -7,7 +7,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query
 
 from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
-from wealth_watcher.models.schemas import AssetRegistrationPayload, PriceOverridePayload
+from wealth_watcher.models.schemas import (
+    AssetRegistrationPayload,
+    PriceOverridePayload,
+    RenameAssetPayload,
+)
 from wealth_watcher.services import AssetValidationService, MarketService, PortfolioService
 
 router = APIRouter(prefix="/api", tags=["Portfolio"])
@@ -66,6 +70,27 @@ def get_position_detail(product: Annotated[str, Query()]) -> dict[str, Any]:
         return _portfolio_service.get_asset_detail(product)
     except ResourceNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.put("/positions/rename")
+def rename_position(payload: RenameAssetPayload) -> dict[str, Any]:
+    """Rename a free-form (non-market) asset across all its transactions.
+
+    Args:
+        payload: Current product name and desired new name.
+
+    Returns:
+        Rename summary dictionary.
+
+    Raises:
+        HTTPException: 404 if asset is missing, 400 if renaming is not allowed.
+    """
+    try:
+        return _portfolio_service.rename_asset(payload)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.put("/prices")
