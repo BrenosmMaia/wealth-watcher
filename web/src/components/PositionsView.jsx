@@ -146,7 +146,10 @@ function PositionRow({
     <tr
       className={indented ? 'group-child-row clickable' : 'clickable'}
       style={{ opacity: pos.is_open ? 1 : 0.65 }}
-      onClick={() => onSelectAsset(pos.product)}
+      onClick={(e) => {
+        if (e.target.closest('button, input')) return;
+        onSelectAsset(pos.product);
+      }}
     >
       <td>
         <div className="asset-cell">
@@ -166,7 +169,7 @@ function PositionRow({
       <td style={{ color: 'var(--text-secondary)' }}>{pos.institution}</td>
       <td className="num">{formatQty(pos.quantity, pos.asset_type)}</td>
       <td className="num">{pos.is_open ? formatBRL(pos.avg_price, hideValues) : '—'}</td>
-      <td className="num" onClick={(e) => isEditing && e.stopPropagation()}>
+      <td className="num">
         {isEditing ? (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <input
@@ -322,6 +325,12 @@ export default function PositionsView({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const matchesSearch = (p, cat, sub) => {
+      if (!q) return true;
+      const fields = [p.product, p.short_name, p.ticker || '', p.institution, cat, sub];
+      return fields.some((f) => f.toLowerCase().includes(q));
+    };
+
     const list = positions.filter((p) => {
       if (!showClosed && !p.is_open) return false;
       const cat = p.asset_category || p.asset_type;
@@ -329,26 +338,17 @@ export default function PositionsView({
       if (categoryFilter !== 'all' && cat !== categoryFilter) return false;
       if (subcategoryFilter !== 'all' && sub !== subcategoryFilter) return false;
       if (instFilter !== 'all' && p.institution !== instFilter) return false;
-      if (q) {
-        const hit =
-          p.product.toLowerCase().includes(q) ||
-          p.short_name.toLowerCase().includes(q) ||
-          p.ticker?.toLowerCase().includes(q) ||
-          p.institution.toLowerCase().includes(q) ||
-          cat.toLowerCase().includes(q) ||
-          sub.toLowerCase().includes(q);
-        if (!hit) return false;
-      }
-      return true;
+      return matchesSearch(p, cat, sub);
     });
 
-    return [...list].sort((a, b) => {
-      if (sortBy === 'value_desc') return b.current_value - a.current_value;
-      if (sortBy === 'pnl_pct_desc') return b.unrealized_pnl_pct - a.unrealized_pnl_pct;
-      if (sortBy === 'pnl_val_desc') return b.unrealized_pnl - a.unrealized_pnl;
-      if (sortBy === 'cost_desc') return b.cost_basis - a.cost_basis;
-      return a.short_name.localeCompare(b.short_name);
-    });
+    const comparators = {
+      value_desc: (a, b) => b.current_value - a.current_value,
+      pnl_pct_desc: (a, b) => b.unrealized_pnl_pct - a.unrealized_pnl_pct,
+      pnl_val_desc: (a, b) => b.unrealized_pnl - a.unrealized_pnl,
+      cost_desc: (a, b) => b.cost_basis - a.cost_basis,
+    };
+    const cmp = comparators[sortBy] || ((a, b) => a.short_name.localeCompare(b.short_name));
+    return [...list].sort(cmp);
   }, [positions, search, categoryFilter, subcategoryFilter, instFilter, showClosed, sortBy]);
 
   const groups = useMemo(() => {

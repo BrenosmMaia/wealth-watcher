@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import SAMPLE_KINVO_TX_COUNT, AsgiClient, make_kinvo_xlsx_bytes
+from tests.conftest import AsgiClient, make_kinvo_xlsx_bytes
 from wealth_watcher.core.config import FRONTEND_DIST
 from wealth_watcher.main import create_app
 from wealth_watcher.services import market_service
@@ -39,18 +39,14 @@ class _FakeHttpClient:
 
 
 def test_e2e_cold_start_onboarding_and_spa_assets(
-    tmp_path: Path,
-    sample_kinvo_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_db: str,
     inline_threadpool: None,
 ) -> None:
-    """E2E: Fresh boot seeds Kinvo data, serves dashboard API, and serves built SPA."""
-    _ = sample_kinvo_dir
-    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(tmp_path / "e2e_onboard.db"))
+    """E2E: Fresh boot serves health, Guest Mode dummy portfolio, and built SPA."""
+    _ = isolated_db
     app = create_app()
-    client = AsgiClient(app)
+    client = AsgiClient(app, auto_cookie=False)
 
-    # Cold start triggers lifespan -> init_db + auto-seed from Kinvo .xlsx
     lifespan_events = client.run_lifespan()
     assert any(e["type"] == "lifespan.startup.complete" for e in lifespan_events)
 
@@ -58,12 +54,18 @@ def test_e2e_cold_start_onboarding_and_spa_assets(
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
 
+    # Unauthenticated dashboard returns 401; Guest Mode opens dummy portfolio
+    assert client.request("GET", "/api/dashboard").status_code == 401
+    guest = client.request("POST", "/api/auth/guest")
+    assert guest.status_code == 200
+    assert guest.json()["is_guest"] is True
+
     dash = client.request("GET", "/api/dashboard")
     assert dash.status_code == 200
     body = dash.json()
-    assert body["summary"]["transactions_count"] == SAMPLE_KINVO_TX_COUNT
-    assert body["summary"]["total_equity"] > 150000
-    assert len(body["evolution"]) >= 12
+    assert body["summary"]["transactions_count"] >= 8
+    assert body["summary"]["total_equity"] > 50000
+    assert len(body["evolution"]) >= 6
 
     # Compiled JS frontend SPA is served at "/" and unknown API routes return 404
     if (FRONTEND_DIST / "index.html").exists():
@@ -230,12 +232,6 @@ def test_e2e_kinvo_upload_market_sync_and_reset(
     assert eth["position"]["current_price"] == 21000.0
     assert eth["position"]["price_source"] == "market"
 
-    # Reset restores sample transactions and clears overrides
-    reset_resp = client.request("POST", "/api/import/reset-default")
-    assert reset_resp.status_code == 200
-    assert reset_resp.json()["inserted"] == SAMPLE_KINVO_TX_COUNT
-    assert client.request("GET", "/api/transactions").json()["total"] == SAMPLE_KINVO_TX_COUNT
-
 
 def test_e2e_security_hardening_boundaries(seeded_db: Path, inline_threadpool: None) -> None:
     """E2E: Verify path traversal, CSRF, DNS rebinding, CSV injection, and headers."""
@@ -248,7 +244,7 @@ def test_e2e_security_hardening_boundaries(seeded_db: Path, inline_threadpool: N
         == 400
     )
 
-    # 2) CSRF blocked on multipart Kinvo upload & bodyless reset-default
+    # 2) CSRF blocked on multipart Kinvo upload & bodyless POST endpoint
     xlsx_bytes = make_kinvo_xlsx_bytes(
         [["05/12/2026", "Bitcoin", "Criptomoeda", "Aplicação", "BINANCE", "", 1, 1, 0, 0, 1]]
     )
@@ -262,9 +258,7 @@ def test_e2e_security_hardening_boundaries(seeded_db: Path, inline_threadpool: N
         include_csrf=False,
     )
     assert csrf_upload.status_code == 403
-    assert (
-        client.request("POST", "/api/import/reset-default", include_csrf=False).status_code == 403
-    )
+    assert client.request("POST", "/api/auth/logout", include_csrf=False).status_code == 403
 
     # 3) Path traversal never reads files outside web/dist
     assert client.request("GET", "//etc/passwd").status_code == 404

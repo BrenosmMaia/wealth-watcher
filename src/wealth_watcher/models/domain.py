@@ -15,6 +15,14 @@ class ResourceNotFoundError(DomainError):
     """Raised when a requested domain resource does not exist."""
 
 
+class AuthenticationError(DomainError):
+    """Raised when user authentication or vault decryption fails."""
+
+
+class AuthorizationError(DomainError):
+    """Raised when an authenticated user lacks permission for an action."""
+
+
 class ValidationError(DomainError):
     """Raised when input violates domain validation rules."""
 

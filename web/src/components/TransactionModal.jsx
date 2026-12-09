@@ -92,8 +92,14 @@ export default function TransactionModal({
   };
 
   return (
-    <div className="overlay center" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <div className="overlay center">
+      <button
+        type="button"
+        className="overlay-backdrop"
+        aria-label="Fechar modal"
+        onClick={onClose}
+      />
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Lançamento">
         <div className="modal-header">
           <div>
             <h2 style={{ fontSize: '1.1rem', fontWeight: 800 }}>

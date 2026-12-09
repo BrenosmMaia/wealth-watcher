@@ -15,11 +15,15 @@ from wealth_watcher.models.schemas import (
     TargetsPayload,
 )
 from wealth_watcher.repositories import PriceRepository, TransactionRepository
+from wealth_watcher.services.portfolio_math import (
+    accrue_lots_rate as _accrue_lots_rate,
+)
+from wealth_watcher.services.portfolio_math import (
+    accrue_treasury_ltn as _accrue_treasury_ltn,
+)
 from wealth_watcher.services.portfolio_service import (
     MAX_EVOLUTION_MONTHS,
     PortfolioService,
-    _accrue_lots_rate,
-    _accrue_treasury_ltn,
     _consume_fifo_lots,
     _estimate_asset_value,
     _iter_months,

@@ -46,6 +46,23 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wealth_watcher
+          POSTGRES_PASSWORD: wealth_watcher
+          POSTGRES_DB: wealth_watcher_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wealth_watcher -d wealth_watcher_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher_test
+      WEALTH_WATCHER_TEST_DATABASE_URL: postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher_test
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,6 +91,9 @@ jobs:
 
       - name: Static type checking (ty)
         run: uv run ty check src tests
+
+      - name: Apply Alembic migrations
+        run: uv run alembic upgrade head
 
       - name: Unit tests (100% coverage)
         run: uv run pytest -m unit -v --cov=wealth_watcher --cov-report=term-missing

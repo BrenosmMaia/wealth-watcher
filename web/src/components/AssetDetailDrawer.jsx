@@ -88,8 +88,14 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRena
   };
 
   return (
-    <div className="drawer-overlay" onClick={onClose}>
-      <div className="drawer" onClick={(e) => e.stopPropagation()}>
+    <div className="drawer-overlay">
+      <button
+        type="button"
+        className="overlay-backdrop"
+        aria-label="Fechar detalhes do ativo"
+        onClick={onClose}
+      />
+      <div className="drawer" role="dialog" aria-modal="true" aria-label="Detalhes do ativo">
         <div
           style={{
             display: 'flex',

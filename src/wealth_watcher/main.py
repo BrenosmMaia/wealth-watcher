@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import hmac
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from http.cookies import SimpleCookie
+from importlib import metadata as importlib_metadata
 from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote, urlparse
 
@@ -18,14 +20,28 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from wealth_watcher.controllers import ALL_ROUTERS
 from wealth_watcher.core.config import (
     FRONTEND_DIST,
+    SESSION_COOKIE_NAME,
     get_allowed_hosts,
-    get_api_token,
+    has_configured_session_secret,
     is_docs_enabled,
 )
-from wealth_watcher.core.database import init_db
-from wealth_watcher.services import ImporterService
+from wealth_watcher.core.context import reset_current_session, set_current_session
+from wealth_watcher.core.database import dispose_engine, init_db
+from wealth_watcher.core.rate_limit import auth_rate_limiter
+from wealth_watcher.services import decode_session_cookie
+
+logger = logging.getLogger(__name__)
 
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+RATE_LIMITED_AUTH_PATHS = frozenset(
+    {
+        "/api/auth/login",
+        "/api/auth/register",
+        "/api/auth/google/unlock",
+        "/api/auth/google/complete",
+        "/api/auth/google/reset-vault",
+    }
+)
 SAFE_FETCH_SITES = frozenset({"same-origin", "none"})
 CSRF_HEADER_NAME = "x-requested-with"
 SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
@@ -112,8 +128,18 @@ def _resolve_dist_file(dist_dir: Path, requested_path: str) -> tuple[Path | None
     return resolved, False
 
 
+def _extract_cookie(headers: Headers, name: str) -> str | None:
+    raw_cookie = headers.get("cookie", "")
+    if not raw_cookie:
+        return None
+    jar = SimpleCookie()
+    jar.load(raw_cookie)
+    morsel = jar.get(name)
+    return morsel.value if morsel is not None else None
+
+
 class SecurityMiddleware:
-    """Pure ASGI middleware enforcing optional bearer auth, CSRF checks, and security headers."""
+    """Pure ASGI middleware enforcing sealed session auth, CSRF checks, and security headers."""
 
     def __init__(self, app: ASGIApp) -> None:
         """Initialize the middleware wrapping the downstream ASGI app.
@@ -149,20 +175,6 @@ class SecurityMiddleware:
                 message = {**message, "headers": raw_headers}
             await send(message)
 
-        api_token = get_api_token()
-        if api_token and path.startswith("/api/") and path != "/api/health":
-            auth_header = headers.get("authorization", "")
-            prefix = "Bearer "
-            provided = auth_header[len(prefix) :] if auth_header.startswith(prefix) else ""
-            if not provided or not hmac.compare_digest(provided, api_token):
-                resp = JSONResponse(
-                    status_code=401,
-                    content={"detail": "Autenticação necessária"},
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-                await resp(scope, receive, send_with_security_headers)
-                return
-
         if method in STATE_CHANGING_METHODS and not _is_same_origin_request(headers):
             resp = JSONResponse(
                 status_code=403,
@@ -171,12 +183,40 @@ class SecurityMiddleware:
             await resp(scope, receive, send_with_security_headers)
             return
 
-        await self.app(scope, receive, send_with_security_headers)
+        if method == "POST" and path in RATE_LIMITED_AUTH_PATHS:
+            client = scope.get("client")
+            client_ip = client[0] if client else "unknown"
+            if not auth_rate_limiter.allow(f"{client_ip}:{path}"):
+                resp = JSONResponse(
+                    status_code=429,
+                    content={"detail": "Muitas tentativas. Aguarde um minuto e tente novamente."},
+                    headers={"Retry-After": str(auth_rate_limiter.window_seconds)},
+                )
+                await resp(scope, receive, send_with_security_headers)
+                return
+
+        session = decode_session_cookie(_extract_cookie(headers, SESSION_COOKIE_NAME))
+        is_protected_api = (
+            path.startswith("/api/") and path != "/api/health" and not path.startswith("/api/auth/")
+        )
+        if is_protected_api and session is None:
+            resp = JSONResponse(
+                status_code=401,
+                content={"detail": "Autenticação necessária"},
+            )
+            await resp(scope, receive, send_with_security_headers)
+            return
+
+        token = set_current_session(session)
+        try:
+            await self.app(scope, receive, send_with_security_headers)
+        finally:
+            reset_current_session(token)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
-    """Initialize SQLite schema and auto-seed the default spreadsheet on startup.
+    """Initialize PostgreSQL schema on startup and dispose pools on shutdown.
 
     Args:
         _app: FastAPI application instance.
@@ -184,9 +224,23 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     Yields:
         Control back to FastAPI for the application lifetime.
     """
+    if not has_configured_session_secret():
+        logger.warning(
+            "SESSION_SECRET não configurado; usando chave efêmera em memória "
+            "(sessões serão encerradas ao reiniciar o servidor)."
+        )
     init_db()
-    ImporterService().seed_default_if_empty()
-    yield
+    try:
+        yield
+    finally:
+        dispose_engine()
+
+
+def _get_app_version() -> str:
+    try:
+        return importlib_metadata.version("wealth-watcher")
+    except importlib_metadata.PackageNotFoundError:
+        return "0.3.0"
 
 
 def create_app() -> FastAPI:
@@ -199,7 +253,7 @@ def create_app() -> FastAPI:
     application = FastAPI(
         title="Wealth Watcher API",
         description="API de acompanhamento de carteira de investimentos (Arquitetura em 3 Camadas)",
-        version="1.0.0",
+        version=_get_app_version(),
         lifespan=lifespan,
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,
@@ -208,7 +262,8 @@ def create_app() -> FastAPI:
 
     # No CORS middleware on purpose: the SPA is served same-origin by FastAPI in production and
     # through the Vite ``/api`` proxy in development. SecurityMiddleware enforces CSRF headers,
-    # optional bearer auth, and defensive HTTP headers; TrustedHostMiddleware blocks DNS rebinding.
+    # sealed session cookie auth, auth rate limits, and defensive HTTP headers;
+    # TrustedHostMiddleware blocks DNS rebinding.
     application.add_middleware(SecurityMiddleware)
     application.add_middleware(
         TrustedHostMiddleware,

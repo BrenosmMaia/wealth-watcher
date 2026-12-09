@@ -6,6 +6,7 @@ import {
   EyeOff,
   LayoutDashboard,
   LineChart,
+  LogOut,
   Moon,
   Scale,
   Settings,
@@ -32,6 +33,8 @@ export default function Sidebar({
   onTogglePrivacy,
   theme,
   onToggleTheme,
+  session,
+  onLogout,
 }) {
   const isPositive = (summary?.total_return_pct || 0) >= 0;
 
@@ -103,6 +106,39 @@ export default function Sidebar({
               <span>{theme === 'dark' ? 'Claro' : 'Escuro'}</span>
             </button>
           </div>
+
+          {session && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingTop: 8,
+                borderTop: '1px solid var(--border-subtle)',
+                fontSize: 12,
+              }}
+            >
+              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <div style={{ fontWeight: 600 }}>
+                  {session.is_guest ? 'Convidado' : session.name || session.email}
+                </div>
+                {!session.is_guest && (
+                  <div className="text-muted" style={{ fontSize: 11 }}>
+                    {session.email}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={onLogout}
+                title="Sair da conta"
+              >
+                <LogOut size={14} />
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 

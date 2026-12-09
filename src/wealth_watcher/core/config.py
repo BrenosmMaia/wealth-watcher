@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
-DEFAULT_DB_PATH = BASE_DIR / "data" / "wealth_watcher.db"
+DEFAULT_DATABASE_URL = (
+    "postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher"
+)
+DEFAULT_TEST_DATABASE_URL = (
+    "postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher_test"
+)
 FRONTEND_DIST = BASE_DIR / "web" / "dist"
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -83,18 +90,50 @@ INSTITUTION_MAP: dict[str, str] = {
 
 
 DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
+INVITE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+SESSION_COOKIE_NAME = "ww_session"
+PENDING_GOOGLE_COOKIE_NAME = "ww_google_pending"
+GOOGLE_STATE_COOKIE_NAME = "ww_google_state"
+SESSION_TTL_SECONDS = 7 * 24 * 3600
+PENDING_AUTH_TTL_SECONDS = 15 * 60
+_EPHEMERAL_SESSION_SECRET: bytes = secrets.token_bytes(32)
 
 
-def get_db_path() -> Path:
-    """Resolve the active SQLite database path and ensure its parent exists.
+def normalize_database_url(raw_url: str) -> str:
+    """Normalize a PostgreSQL connection URL to use the ``psycopg`` v3 driver.
+
+    Args:
+        raw_url: Raw connection string (``postgres://``, ``postgresql://``, or
+            ``postgresql+psycopg://``).
 
     Returns:
-        Path to the SQLite database file.
+        Normalized SQLAlchemy PostgreSQL connection URL.
+
+    Raises:
+        ValueError: If the URL does not use a PostgreSQL scheme.
     """
-    custom = os.environ.get("WEALTH_WATCHER_DB_PATH")
-    path = Path(custom) if custom else DEFAULT_DB_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return path
+    cleaned = raw_url.strip()
+    if cleaned.startswith("postgres://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgres://")
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgresql://")
+    if cleaned.startswith("postgresql+psycopg://"):
+        return cleaned
+    raise ValueError("DATABASE_URL deve utilizar o dialeto PostgreSQL (postgresql://)")
+
+
+def get_database_url() -> str:
+    """Resolve the active PostgreSQL database URL from environment or local default.
+
+    Returns:
+        Normalized SQLAlchemy PostgreSQL connection URL.
+    """
+    raw = (
+        os.environ.get("DATABASE_URL", "").strip()
+        or os.environ.get("WEALTH_WATCHER_DATABASE_URL", "").strip()
+        or DEFAULT_DATABASE_URL
+    )
+    return normalize_database_url(raw)
 
 
 def get_allowed_hosts() -> list[str]:
@@ -108,14 +147,72 @@ def get_allowed_hosts() -> list[str]:
     return parsed or list(DEFAULT_ALLOWED_HOSTS)
 
 
-def get_api_token() -> str | None:
-    """Resolve the optional API bearer token from ``WEALTH_WATCHER_API_TOKEN``.
+def has_configured_session_secret() -> bool:
+    """Return whether an explicit ``SESSION_SECRET`` environment variable is configured.
 
     Returns:
-        Configured bearer token string, or ``None`` when authentication is not enabled.
+        ``True`` if ``WEALTH_WATCHER_SESSION_SECRET`` or ``SESSION_SECRET`` is non-empty.
     """
-    token = os.environ.get("WEALTH_WATCHER_API_TOKEN", "").strip()
-    return token or None
+    return bool(
+        os.environ.get("WEALTH_WATCHER_SESSION_SECRET", "").strip()
+        or os.environ.get("SESSION_SECRET", "").strip()
+    )
+
+
+def get_session_secret() -> bytes:
+    """Resolve the 32-byte AES-256 key used to seal ``HttpOnly`` session cookies.
+
+    Returns:
+        32-byte symmetric key derived from ``WEALTH_WATCHER_SESSION_SECRET`` /
+        ``SESSION_SECRET``, or a process-local random secret when unset in development.
+    """
+    raw = (
+        os.environ.get("WEALTH_WATCHER_SESSION_SECRET", "").strip()
+        or os.environ.get("SESSION_SECRET", "").strip()
+    )
+    if raw:
+        return hashlib.sha256(raw.encode("utf-8")).digest()
+    return _EPHEMERAL_SESSION_SECRET
+
+
+def get_admin_email() -> str | None:
+    """Resolve the configured admin email allowed to manage invite codes.
+
+    Returns:
+        Lowercased admin email string, or ``None`` if unset.
+    """
+    email = os.environ.get("WEALTH_WATCHER_ADMIN_EMAIL", "").strip().lower()
+    return email or None
+
+
+def get_google_oauth_config() -> tuple[str, str, str] | None:
+    """Resolve Google OAuth 2.0 credentials when configured in the environment.
+
+    Returns:
+        Tuple ``(client_id, client_secret, redirect_uri)``, or ``None`` if unconfigured.
+    """
+    client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        return None
+    redirect_uri = os.environ.get("GOOGLE_REDIRECT_URI", "").strip()
+    if not redirect_uri:
+        base_url = os.environ.get("APP_BASE_URL", "http://localhost:8000").strip().rstrip("/")
+        redirect_uri = f"{base_url}/api/auth/google/callback"
+    return client_id, client_secret, redirect_uri
+
+
+def is_cookie_secure() -> bool:
+    """Return whether auth cookies should set the ``Secure`` attribute.
+
+    Returns:
+        ``True`` when ``WEALTH_WATCHER_COOKIE_SECURE`` is enabled.
+    """
+    return os.environ.get("WEALTH_WATCHER_COOKIE_SECURE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
 
 def is_docs_enabled() -> bool:

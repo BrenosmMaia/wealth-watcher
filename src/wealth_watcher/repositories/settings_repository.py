@@ -1,29 +1,48 @@
-"""SQLite repository for application settings and financial benchmarks."""
+"""PostgreSQL repository for shared global macro benchmarks (CDI, IPCA, USD/BRL)."""
 
 from __future__ import annotations
 
+from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
+
 from wealth_watcher.core.config import DEFAULT_SETTINGS
-from wealth_watcher.core.database import get_conn
+from wealth_watcher.core.database import get_conn, global_settings_table
 
 
 class SettingsRepository:
-    """Data access repository for the ``settings`` key-value table."""
+    """Data access repository for the ``global_settings`` key-value table."""
+
+    def ping(self) -> bool:
+        """Verify PostgreSQL connectivity with a lightweight ``SELECT 1`` probe.
+
+        Returns:
+            ``True`` when PostgreSQL responds, ``False`` otherwise.
+        """
+        try:
+            with get_conn() as conn:
+                conn.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            return False
+        else:
+            return True
 
     def get_all(self) -> dict[str, str]:
-        """Load persisted settings merged over application defaults.
+        """Load persisted global benchmarks merged over application defaults.
 
         Returns:
             Dictionary mapping setting keys to string values.
         """
+        s = global_settings_table
         with get_conn() as conn:
-            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            rows = conn.execute(select(s.c.key, s.c.value)).mappings().all()
             data = dict(DEFAULT_SETTINGS)
             for row in rows:
                 data[row["key"]] = row["value"]
             return data
 
     def upsert_many(self, updates: dict[str, str]) -> dict[str, str]:
-        """Insert or update one or more setting entries.
+        """Insert or update one or more global benchmark entries.
 
         Args:
             updates: Mapping of setting keys to new values.
@@ -31,13 +50,15 @@ class SettingsRepository:
         Returns:
             Full updated settings dictionary.
         """
-        with get_conn() as conn:
-            for key, value in updates.items():
-                conn.execute(
-                    """
-                    INSERT INTO settings (key, value) VALUES (?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                    """,
-                    (key, str(value)),
-                )
+        if updates:
+            s = global_settings_table
+            stmt = pg_insert(s).values(
+                [{"key": key, "value": str(value)} for key, value in updates.items()]
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["key"],
+                set_={"value": stmt.excluded.value},
+            )
+            with get_conn() as conn:
+                conn.execute(stmt)
         return self.get_all()

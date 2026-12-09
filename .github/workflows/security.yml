@@ -160,6 +160,20 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wealth_watcher
+          POSTGRES_PASSWORD: wealth_watcher
+          POSTGRES_DB: wealth_watcher
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wealth_watcher -d wealth_watcher"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,10 +184,10 @@ jobs:
         run: |
           docker build -t wealth-watcher:dast .
           docker run -d --name ww-dast \
-            -p 127.0.0.1:8000:8000 \
+            --network host \
+            -e DATABASE_URL=postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher \
             --read-only \
             --tmpfs /tmp \
-            --tmpfs /app/data:uid=10001,gid=10001 \
             --cap-drop ALL \
             --security-opt no-new-privileges:true \
             wealth-watcher:dast
@@ -206,6 +220,20 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wealth_watcher
+          POSTGRES_PASSWORD: wealth_watcher
+          POSTGRES_DB: wealth_watcher
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wealth_watcher -d wealth_watcher"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,9 +252,10 @@ jobs:
 
       - name: Fuzz local FastAPI endpoints against 5xx server errors
         env:
-          WEALTH_WATCHER_DB_PATH: ${{ runner.temp }}/fuzz.db
+          DATABASE_URL: postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher
           WEALTH_WATCHER_ENABLE_DOCS: "true"
         run: |
+          uv run alembic upgrade head
           uv run uvicorn wealth_watcher.main:app --host 127.0.0.1 --port 8000 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
@@ -236,8 +265,13 @@ jobs:
             fi
             sleep 1
           done
+          SESSION_COOKIE=$(curl -fsSi -X POST \
+            -H "X-Requested-With: WealthWatcher" \
+            http://127.0.0.1:8000/api/auth/guest \
+            | awk 'tolower($0) ~ /^set-cookie: ww_session=/ {sub(/^[^=]+=/, ""); sub(/;.*/, ""); gsub(/\r/, ""); print; exit}')
           uvx schemathesis run http://127.0.0.1:8000/openapi.json \
             --checks not_a_server_error \
             --max-examples 15 \
             --header "X-Requested-With: WealthWatcher" \
-            --exclude-path-regex "^/api/(prices/(sync|lookup|search)|performance|assets/register)$"
+            --header "Cookie: ww_session=${SESSION_COOKIE}" \
+            --exclude-path-regex "^/api/(prices/(sync|lookup|search)|performance|assets/register|auth/google/(start|callback)|auth/logout)$"

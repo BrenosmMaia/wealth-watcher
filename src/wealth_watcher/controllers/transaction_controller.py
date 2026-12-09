@@ -11,7 +11,7 @@ from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
 from wealth_watcher.models.schemas import TransactionPayload
 from wealth_watcher.services import TransactionService
 
-MAX_SQLITE_INT = (1 << 63) - 1
+MAX_BIGINT = (1 << 63) - 1
 router = APIRouter(prefix="/api/transactions", tags=["Transactions"])
 _transaction_service = TransactionService()
 
@@ -73,7 +73,7 @@ def create_transaction(payload: TransactionPayload) -> dict[str, Any]:
 
 @router.put("/{tx_id}")
 def update_transaction(
-    tx_id: Annotated[int, Path(ge=1, le=MAX_SQLITE_INT)],
+    tx_id: Annotated[int, Path(ge=1, le=MAX_BIGINT)],
     payload: TransactionPayload,
 ) -> dict[str, Any]:
     """Update an existing transaction by ID.
@@ -98,7 +98,7 @@ def update_transaction(
 
 @router.delete("/{tx_id}")
 def delete_transaction(
-    tx_id: Annotated[int, Path(ge=1, le=MAX_SQLITE_INT)],
+    tx_id: Annotated[int, Path(ge=1, le=MAX_BIGINT)],
 ) -> dict[str, Any]:
     """Delete a transaction by ID.
 

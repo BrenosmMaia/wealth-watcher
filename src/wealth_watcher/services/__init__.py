@@ -1,6 +1,7 @@
 """Business logic layer (services)."""
 
 from .asset_validation_service import AssetValidationService
+from .auth_service import AuthService, decode_session_cookie
 from .importer_service import ImporterService
 from .market_service import MarketService
 from .performance_service import PerformanceService
@@ -10,10 +11,12 @@ from .transaction_service import TransactionService
 
 __all__ = [
     "AssetValidationService",
+    "AuthService",
     "ImporterService",
     "MarketService",
     "PerformanceService",
     "PortfolioService",
     "SettingsService",
     "TransactionService",
+    "decode_session_cookie",
 ]

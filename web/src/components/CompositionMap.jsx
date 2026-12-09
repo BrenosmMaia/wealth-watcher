@@ -158,8 +158,11 @@ function TreemapTile(props) {
   const displayName = truncateText(name, maxChars);
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Interactive SVG tile rendered inside Recharts Treemap
     <g
-      style={{ cursor: 'pointer' }}
+      tabIndex={0}
+      aria-label={name}
+      style={{ cursor: 'pointer', outline: 'none' }}
       onClick={() => onTileClick(props)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {

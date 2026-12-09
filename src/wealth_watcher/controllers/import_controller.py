@@ -1,4 +1,4 @@
-"""HTTP controller for spreadsheet import and reset endpoints."""
+"""HTTP controller for spreadsheet import endpoints."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
-from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
+from wealth_watcher.models.domain import ValidationError
 from wealth_watcher.services import ImporterService
 
 router = APIRouter(prefix="/api/import", tags=["Import"])
@@ -91,19 +91,3 @@ async def import_kinvo_file(
         )
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.post("/reset-default")
-def reset_to_default_spreadsheet() -> dict[str, Any]:
-    """Reset the database to the default Kinvo spreadsheet in the repository root.
-
-    Returns:
-        Re-import summary dictionary.
-
-    Raises:
-        HTTPException: If no default spreadsheet exists.
-    """
-    try:
-        return _importer_service.reset_to_default()
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc

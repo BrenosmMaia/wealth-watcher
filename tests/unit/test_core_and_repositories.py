@@ -1,19 +1,21 @@
-"""Unit tests for core config, database setup, and SQLite repositories."""
+"""Unit tests for core config, PostgreSQL setup, and repositories."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import pytest
 
 from wealth_watcher.core.config import (
-    DEFAULT_DB_PATH,
+    DEFAULT_DATABASE_URL,
+    get_admin_email,
     get_allowed_hosts,
-    get_api_token,
-    get_db_path,
+    get_database_url,
+    get_google_oauth_config,
+    get_session_secret,
+    is_cookie_secure,
     is_docs_enabled,
+    normalize_database_url,
 )
-from wealth_watcher.core.database import init_db
+from wealth_watcher.core.database import dispose_engine, init_db
 from wealth_watcher.repositories import (
     PriceRepository,
     SettingsRepository,
@@ -24,27 +26,60 @@ from wealth_watcher.repositories import (
 pytestmark = pytest.mark.unit
 
 
-def test_config_get_db_path_default_and_custom(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify default and environment-overridden database path resolution."""
-    monkeypatch.delenv("WEALTH_WATCHER_DB_PATH", raising=False)
-    assert get_db_path() == DEFAULT_DB_PATH
+def test_config_database_url_and_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify PostgreSQL URL normalization, env overrides, and feature flags."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("WEALTH_WATCHER_DATABASE_URL", raising=False)
+    assert get_database_url() == DEFAULT_DATABASE_URL
 
-    custom = tmp_path / "nested" / "custom.db"
-    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(custom))
-    assert get_db_path() == custom
-    assert custom.parent.exists()
+    monkeypatch.setenv("WEALTH_WATCHER_DATABASE_URL", "postgres://u:p@host:5432/db1")
+    assert get_database_url() == "postgresql+psycopg://u:p@host:5432/db1"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@host:5432/db2")
+    assert get_database_url() == "postgresql+psycopg://u:p@host:5432/db2"
+
+    assert (
+        normalize_database_url("postgresql+psycopg://u:p@host:5432/db3")
+        == "postgresql+psycopg://u:p@host:5432/db3"
+    )
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        normalize_database_url("sqlite:///local.db")
+
+    monkeypatch.delenv("WEALTH_WATCHER_SESSION_SECRET", raising=False)
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+    assert len(get_session_secret()) == 32
+    monkeypatch.setenv("SESSION_SECRET", "my-prod-secret")
+    assert len(get_session_secret()) == 32
+
+    monkeypatch.delenv("WEALTH_WATCHER_ADMIN_EMAIL", raising=False)
+    assert get_admin_email() is None
+    monkeypatch.setenv("WEALTH_WATCHER_ADMIN_EMAIL", " Admin@Example.com ")
+    assert get_admin_email() == "admin@example.com"
+
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("GOOGLE_REDIRECT_URI", raising=False)
+    assert get_google_oauth_config() is None
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "csec")
+    monkeypatch.setenv("APP_BASE_URL", "https://ww.example.com/")
+    assert get_google_oauth_config() == (
+        "cid",
+        "csec",
+        "https://ww.example.com/api/auth/google/callback",
+    )
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI", "https://custom/cb")
+    assert get_google_oauth_config() == ("cid", "csec", "https://custom/cb")
+
+    monkeypatch.delenv("WEALTH_WATCHER_COOKIE_SECURE", raising=False)
+    assert is_cookie_secure() is False
+    monkeypatch.setenv("WEALTH_WATCHER_COOKIE_SECURE", "true")
+    assert is_cookie_secure() is True
 
     monkeypatch.delenv("WEALTH_WATCHER_ALLOWED_HOSTS", raising=False)
     assert get_allowed_hosts() == ["localhost", "127.0.0.1", "[::1]"]
     monkeypatch.setenv("WEALTH_WATCHER_ALLOWED_HOSTS", "app.local, 10.0.0.5 ")
     assert get_allowed_hosts() == ["app.local", "10.0.0.5"]
-
-    monkeypatch.delenv("WEALTH_WATCHER_API_TOKEN", raising=False)
-    assert get_api_token() is None
-    monkeypatch.setenv("WEALTH_WATCHER_API_TOKEN", "  s3cr3t  ")
-    assert get_api_token() == "s3cr3t"
 
     monkeypatch.delenv("WEALTH_WATCHER_ENABLE_DOCS", raising=False)
     assert is_docs_enabled() is False
@@ -52,16 +87,21 @@ def test_config_get_db_path_default_and_custom(
     assert is_docs_enabled() is True
 
 
-def test_init_db_is_idempotent(isolated_db: Path) -> None:
+def test_init_db_is_idempotent(isolated_db: str) -> None:
     """Verify calling ``init_db`` repeatedly preserves existing targets and settings."""
+    _ = isolated_db
     target_repo = TargetRepository()
     target_repo.replace_all([("Ação", 100.0)])
     init_db()
     assert target_repo.get_all() == {"Ação": 100.0}
+    dispose_engine()
+    init_db()
+    assert target_repo.get_all() == {"Ação": 100.0}
 
 
-def test_transaction_repository_crud_and_bulk_import(isolated_db: Path) -> None:
+def test_transaction_repository_crud_and_bulk_import(isolated_db: str) -> None:
     """Verify TransactionRepository CRUD, ordering, deduplication, and replace mode."""
+    _ = isolated_db
     repo = TransactionRepository()
     assert repo.count() == 0
 
@@ -184,9 +224,11 @@ def test_transaction_repository_crud_and_bulk_import(isolated_db: Path) -> None:
     assert repo.delete(remaining_id) is False
 
 
-def test_price_target_and_settings_repositories(isolated_db: Path) -> None:
+def test_price_target_and_settings_repositories(isolated_db: str) -> None:
     """Verify PriceRepository, TargetRepository, and SettingsRepository operations."""
+    _ = isolated_db
     price_repo = PriceRepository()
+    price_repo.upsert_market_batch([], updated_at="2026-12-05T12:00:00Z")
     price_repo.upsert(product="Bitcoin", price=400000.0, source="manual", updated_at="2026-12-05")
     price_repo.upsert_market_batch(
         [
@@ -201,16 +243,22 @@ def test_price_target_and_settings_repositories(isolated_db: Path) -> None:
     assert prices["Ethereum"]["price"] == 18000.0
     assert prices["Ethereum"]["source"] == "market"
 
-    price_repo.delete("Ethereum")
-    assert "Ethereum" not in price_repo.get_all()
+    price_repo.rename_product("MissingAsset", "StillMissing")
+    price_repo.rename_product("Ethereum", "ETH Renamed")
+    assert "ETH Renamed" in price_repo.get_all()
+    price_repo.delete("ETH Renamed")
+    assert "ETH Renamed" not in price_repo.get_all()
     price_repo.delete_all()
     assert price_repo.get_all() == {}
 
     target_repo = TargetRepository()
+    target_repo.replace_all([])
+    assert target_repo.get_all() == {}
     target_repo.replace_all([("Ação", 60.0), ("Criptomoeda", 40.0), ("Ação", 55.0)])
     assert target_repo.get_all() == {"Ação": 55.0, "Criptomoeda": 40.0}
 
     settings_repo = SettingsRepository()
+    assert settings_repo.upsert_many({})["cdi_annual"]
     updated = settings_repo.upsert_many({"cdi_annual": "12.50", "usd_brl": "5.5000"})
     assert updated["cdi_annual"] == "12.50"
     assert updated["usd_brl"] == "5.5000"

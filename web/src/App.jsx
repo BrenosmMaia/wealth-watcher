@@ -1,10 +1,11 @@
-import { Lock, Plus, RefreshCw } from 'lucide-react';
+import { Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { api, setStoredApiToken } from './api';
+import { api } from './api';
 import AssetDetailDrawer from './components/AssetDetailDrawer';
 import DashboardView from './components/DashboardView';
 import ImportSettingsView from './components/ImportSettingsView';
 import IncomeView from './components/IncomeView';
+import LoginView from './components/LoginView';
 import PerformanceView from './components/PerformanceView';
 import PositionsView from './components/PositionsView';
 import RebalanceView from './components/RebalanceView';
@@ -19,7 +20,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
 
-  const [theme, setTheme] = useState(() => localStorage.getItem('ww_theme') || 'dark');
+  const [theme, setTheme] = useState(() => localStorage.getItem('ww_theme') || 'light');
   const [hideValues, setHideValues] = useState(false);
 
   const [selectedAsset, setSelectedAsset] = useState(null);
@@ -29,8 +30,8 @@ export default function App() {
   const [syncingQuotes, setSyncingQuotes] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState(null);
   const [toast, setToast] = useState(null);
-  const [authRequired, setAuthRequired] = useState(false);
-  const [apiTokenInput, setApiTokenInput] = useState('');
+  const [authState, setAuthState] = useState(null);
+  const [loginInitialMode, setLoginInitialMode] = useState('login');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -47,11 +48,16 @@ export default function App() {
   const loadDashboard = useCallback(async () => {
     try {
       const data = await api.getDashboard();
-      setAuthRequired(false);
       setDashboard(data);
     } catch (err) {
       if (err.status === 401) {
-        setAuthRequired(true);
+        setAuthState((prev) => ({
+          authenticated: false,
+          is_guest: false,
+          is_admin: false,
+          google_enabled: prev?.google_enabled || false,
+          pending_google: null,
+        }));
       } else {
         notify(`Erro ao carregar dados: ${err.message}`, 'error');
       }
@@ -60,17 +66,54 @@ export default function App() {
     }
   }, [notify]);
 
-  const handleTokenSubmit = async (e) => {
-    e.preventDefault();
-    setStoredApiToken(apiTokenInput);
-    setApiTokenInput('');
-    setLoading(true);
-    await loadDashboard();
-  };
+  const checkAuth = useCallback(async () => {
+    try {
+      const status = await api.getAuthMe();
+      setAuthState(status);
+      if (status.authenticated) {
+        setLoading(true);
+        await loadDashboard();
+      } else {
+        setLoading(false);
+      }
+    } catch (err) {
+      notify(`Erro ao verificar sessão: ${err.message}`, 'error');
+      setLoading(false);
+    }
+  }, [loadDashboard, notify]);
 
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    checkAuth();
+  }, [checkAuth]);
+
+  const handleAuthenticated = useCallback(
+    async (session) => {
+      setAuthState(session);
+      setActiveTab('dashboard');
+      setSelectedAsset(null);
+      setLoading(true);
+      await loadDashboard();
+    },
+    [loadDashboard]
+  );
+
+  const handleLogout = useCallback(async (nextMode = 'login') => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore
+    }
+    setLoginInitialMode(nextMode);
+    setDashboard(null);
+    setSelectedAsset(null);
+    setAuthState((prev) => ({
+      authenticated: false,
+      is_guest: false,
+      is_admin: false,
+      google_enabled: prev?.google_enabled || false,
+      pending_google: null,
+    }));
+  }, []);
 
   const handleRefresh = useCallback(async () => {
     await loadDashboard();
@@ -129,6 +172,25 @@ export default function App() {
     institutions: (dashboard?.allocation_by_institution || []).map((i) => i.name),
   };
 
+  if (authState === null) {
+    return (
+      <div className="login-shell">
+        <div className="text-muted">Carregando...</div>
+      </div>
+    );
+  }
+
+  if (!authState.authenticated) {
+    return (
+      <LoginView
+        initialMode={loginInitialMode}
+        googleEnabled={authState.google_enabled}
+        pendingGoogle={authState.pending_google}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -142,9 +204,30 @@ export default function App() {
         onTogglePrivacy={() => setHideValues((v) => !v)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        session={authState}
+        onLogout={() => handleLogout('login')}
       />
 
       <main className="main-area">
+        {authState.is_guest && (
+          <div className="guest-banner">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Sparkles size={15} color="var(--accent)" />
+              <span>
+                <strong>Modo Convidado</strong> — carteira demonstração em memória (alterações não
+                são salvas).
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => handleLogout('register')}
+            >
+              Criar conta
+            </button>
+          </div>
+        )}
+
         <header className="topbar">
           <div className="topbar-title-group">
             <h1>{currentNav.label}</h1>
@@ -247,6 +330,7 @@ export default function App() {
                   onSyncQuotes={handleSyncQuotes}
                   syncingQuotes={syncingQuotes}
                   lastSyncResult={lastSyncResult}
+                  isAdmin={Boolean(authState?.is_admin)}
                   notify={notify}
                 />
               )}
@@ -275,41 +359,6 @@ export default function App() {
           onRefresh={handleRefresh}
           notify={notify}
         />
-      )}
-
-      {authRequired && (
-        <div className="overlay center">
-          <div className="modal" style={{ maxWidth: 420 }}>
-            <div className="modal-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Lock size={18} />
-                <h2 style={{ fontSize: '1.05rem', fontWeight: 800 }}>Autenticação Necessária</h2>
-              </div>
-            </div>
-            <form onSubmit={handleTokenSubmit}>
-              <div className="modal-body">
-                <div className="form-field">
-                  <label htmlFor="api-token-input">Token de Acesso da API</label>
-                  <input
-                    id="api-token-input"
-                    type="password"
-                    className="input mono"
-                    required
-                    autoComplete="current-password"
-                    placeholder="Informe o token WEALTH_WATCHER_API_TOKEN"
-                    value={apiTokenInput}
-                    onChange={(e) => setApiTokenInput(e.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="modal-footer">
-                <button type="submit" className="btn btn-primary">
-                  Entrar
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
 
       {toast && (

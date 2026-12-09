@@ -1,9 +1,13 @@
-.PHONY: help install build run dev-web lint format typecheck arch test test-unit test-integration test-e2e ci check security docker-build docker-up docker-down docker-logs
+.PHONY: help install build run dev-web db-up db-down db-upgrade invite-new lint format typecheck arch test test-unit test-integration test-e2e ci check security docker-build docker-up docker-down docker-logs
 
 help: ## Show available commands
 	@echo "Wealth Watcher — Available commands:"
 	@echo "  make install           Install Python (uv) and JavaScript (npm) dependencies"
 	@echo "  make build             Build the web frontend for production (web/dist)"
+	@echo "  make db-up             Start local PostgreSQL 16 container and ensure test DB exists"
+	@echo "  make db-down           Stop local PostgreSQL container"
+	@echo "  make db-upgrade        Apply Alembic migrations to DATABASE_URL"
+	@echo "  make invite-new        Generate a new XXX-XXX registration invite code"
 	@echo "  make run               Start the local server (http://localhost:8000)"
 	@echo "  make dev-web           Start the Vite dev server with hot reload (http://localhost:5173)"
 	@echo "  make format            Format Python (ruff) and web (biome) code"
@@ -28,6 +32,20 @@ install: ## Install Python and JavaScript dependencies
 
 build: ## Build the JavaScript web frontend
 	npm run build --prefix web
+
+db-up: ## Start local PostgreSQL 16 container and create the test database if missing
+	docker compose up -d db
+	@until docker compose exec -T db pg_isready -U wealth_watcher -d wealth_watcher >/dev/null 2>&1; do sleep 1; done
+	@docker compose exec -T db psql -U wealth_watcher -d postgres -tc "SELECT 1 FROM pg_database WHERE datname = 'wealth_watcher_test'" | grep -q 1 || docker compose exec -T db psql -U wealth_watcher -d postgres -c "CREATE DATABASE wealth_watcher_test"
+
+db-down: ## Stop local PostgreSQL container
+	docker compose stop db
+
+db-upgrade: ## Apply Alembic database migrations
+	uv run alembic upgrade head
+
+invite-new: ## Generate a new XXX-XXX invite code in PostgreSQL
+	uv run python -c "from wealth_watcher.core.crypto import generate_invite_code; from wealth_watcher.repositories import InviteRepository; rec = InviteRepository().create(code=generate_invite_code(), created_by=None, max_uses=1, note='CLI'); print('Código de convite gerado:', rec['code'])"
 
 run: ## Run the application locally (API + compiled web app)
 	uv run uvicorn wealth_watcher.main:app --reload --port 8000

@@ -211,7 +211,14 @@ export default function TransactionsView({
               </tr>
             ) : (
               rows.map((tx) => (
-                <tr key={tx.id} className="clickable" onClick={() => onSelectAsset(tx.product)}>
+                <tr
+                  key={tx.id}
+                  className="clickable"
+                  onClick={(e) => {
+                    if (e.target.closest('button')) return;
+                    onSelectAsset(tx.product);
+                  }}
+                >
                   <td className="mono" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
                     {formatDateBR(tx.date)}
                   </td>
@@ -235,7 +242,7 @@ export default function TransactionsView({
                   <td className="num">
                     <strong>{formatBRL(tx.total_value, hideValues)}</strong>
                   </td>
-                  <td className="num" onClick={(e) => e.stopPropagation()}>
+                  <td className="num">
                     <div style={{ display: 'inline-flex', gap: 4 }}>
                       <button
                         type="button"

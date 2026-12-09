@@ -21,6 +21,14 @@ class SettingsService:
         """
         self._settings_repo = settings_repo or SettingsRepository()
 
+    def check_health(self) -> bool:
+        """Verify database readiness for health-check probes.
+
+        Returns:
+            ``True`` when PostgreSQL responds cleanly, ``False`` otherwise.
+        """
+        return self._settings_repo.ping()
+
     def read_settings(self) -> dict[str, Any]:
         """Return persisted settings alongside the default spreadsheet filename.
 

@@ -1,92 +1,153 @@
-"""SQLite connection management and schema bootstrapping."""
+"""PostgreSQL connection management, Zero-Knowledge encrypted vault schema, and bootstrapping."""
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from .config import DEFAULT_SETTINGS, DEFAULT_TARGETS, get_db_path
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    Connection,
+    Engine,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    MetaData,
+    Table,
+    Text,
+    create_engine,
+    text,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from .config import DEFAULT_SETTINGS, get_database_url
+
+metadata = MetaData()
+
+users_table = Table(
+    "users",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("email", Text, nullable=False, unique=True),
+    Column("name", Text, nullable=False, server_default=text("''")),
+    Column("auth_provider", Text, nullable=False, server_default=text("'email'")),
+    Column("google_sub", Text, nullable=True, unique=True),
+    Column("password_hash", Text, nullable=True),
+    Column("vault_salt", LargeBinary, nullable=False),
+    Column("encrypted_dek", LargeBinary, nullable=False),
+    Column("is_admin", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "created_at",
+        Text,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP::text"),
+    ),
+)
+
+invite_codes_table = Table(
+    "invite_codes",
+    metadata,
+    Column("code", Text, primary_key=True),
+    Column("created_by", BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+    Column("max_uses", Integer, nullable=False, server_default=text("1")),
+    Column("uses_count", Integer, nullable=False, server_default=text("0")),
+    Column("revoked", Boolean, nullable=False, server_default=text("false")),
+    Column("note", Text, nullable=False, server_default=text("''")),
+    Column(
+        "created_at",
+        Text,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP::text"),
+    ),
+)
+
+user_transactions_table = Table(
+    "user_transactions",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("payload_enc", LargeBinary, nullable=False),
+    Column("fingerprint_mac", Text, nullable=True),
+    Index("idx_utx_user_id", "user_id"),
+    Index("idx_utx_user_fp", "user_id", "fingerprint_mac"),
+)
+
+user_price_overrides_table = Table(
+    "user_price_overrides",
+    metadata,
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("product_mac", Text, primary_key=True),
+    Column("payload_enc", LargeBinary, nullable=False),
+)
+
+user_allocation_targets_table = Table(
+    "user_allocation_targets",
+    metadata,
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("payload_enc", LargeBinary, nullable=False),
+)
+
+global_settings_table = Table(
+    "global_settings",
+    metadata,
+    Column("key", Text, primary_key=True),
+    Column("value", Text, nullable=False),
+)
+
+_engine_cache: dict[str, Engine] = {}
+
+
+def get_engine() -> Engine:
+    """Return a cached SQLAlchemy PostgreSQL engine for the active ``DATABASE_URL``.
+
+    Returns:
+        Configured SQLAlchemy ``Engine`` with connection pooling enabled.
+    """
+    url = get_database_url()
+    engine = _engine_cache.get(url)
+    if engine is None:
+        engine = create_engine(
+            url,
+            pool_pre_ping=True,
+            pool_size=5,
+            max_overflow=10,
+            pool_recycle=1800,
+        )
+        _engine_cache[url] = engine
+    return engine
+
+
+def dispose_engine() -> None:
+    """Dispose all cached SQLAlchemy engines and release pooled connections."""
+    for engine in _engine_cache.values():
+        engine.dispose()
+    _engine_cache.clear()
 
 
 @contextmanager
-def get_conn() -> Generator[sqlite3.Connection]:
-    """Open a managed SQLite connection with row-dictionary access.
+def get_conn() -> Generator[Connection]:
+    """Open a managed transactional PostgreSQL connection.
 
     Yields:
-        An active SQLite connection that commits on clean exit.
+        An active SQLAlchemy ``Connection`` that commits on clean exit and rolls back on error.
     """
-    conn = sqlite3.connect(str(get_db_path()))
-    conn.row_factory = sqlite3.Row
-    try:
+    with get_engine().begin() as conn:
         yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def init_db() -> None:
-    """Create database tables, indexes, and default configuration if absent."""
-    with get_conn() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS transactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                date TEXT NOT NULL,
-                product TEXT NOT NULL,
-                asset_type TEXT NOT NULL,
-                operation TEXT NOT NULL,
-                institution TEXT NOT NULL,
-                connection TEXT DEFAULT '',
-                unit_price REAL NOT NULL DEFAULT 0.0,
-                quantity REAL NOT NULL DEFAULT 0.0,
-                cost REAL NOT NULL DEFAULT 0.0,
-                exchange_rate REAL NOT NULL DEFAULT 0.0,
-                total_value REAL NOT NULL DEFAULT 0.0,
-                source_order INTEGER NOT NULL DEFAULT 0,
-                notes TEXT DEFAULT '',
-                fingerprint TEXT,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            );
+    """Create database tables, indexes, and default global benchmarks if absent."""
+    engine = get_engine()
+    metadata.create_all(engine)
 
-            CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
-            CREATE INDEX IF NOT EXISTS idx_tx_product ON transactions(product);
-            CREATE INDEX IF NOT EXISTS idx_tx_fingerprint ON transactions(fingerprint);
-
-            CREATE TABLE IF NOT EXISTS price_overrides (
-                product TEXT PRIMARY KEY,
-                price REAL NOT NULL,
-                source TEXT NOT NULL DEFAULT 'manual',
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS allocation_targets (
-                asset_type TEXT PRIMARY KEY,
-                target_pct REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            """
-        )
-
-        for key, value in DEFAULT_SETTINGS.items():
-            conn.execute(
-                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
-                (key, value),
+    with engine.begin() as conn:
+        if DEFAULT_SETTINGS:
+            stmt = (
+                pg_insert(global_settings_table)
+                .values([{"key": k, "value": v} for k, v in DEFAULT_SETTINGS.items()])
+                .on_conflict_do_nothing(index_elements=["key"])
             )
-
-        existing_targets = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM allocation_targets"
-        ).fetchone()["cnt"]
-        if existing_targets == 0:
-            for asset_type, pct in DEFAULT_TARGETS.items():
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO allocation_targets (asset_type, target_pct)
-                    VALUES (?, ?)
-                    """,
-                    (asset_type, pct),
-                )
+            conn.execute(stmt)

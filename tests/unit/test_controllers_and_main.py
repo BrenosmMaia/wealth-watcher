@@ -34,7 +34,6 @@ from wealth_watcher.models.schemas import (
     TargetsPayload,
     TransactionPayload,
 )
-from wealth_watcher.services import importer_service
 
 pytestmark = pytest.mark.unit
 
@@ -176,13 +175,6 @@ def test_all_controller_endpoints_and_http_errors(
         run_coro(import_controller.import_kinvo_file(upload_bad, mode="merge"))
     assert exc_imp.value.status_code == 400
 
-    assert import_controller.reset_to_default_spreadsheet()["inserted"] == SAMPLE_KINVO_TX_COUNT
-
-    monkeypatch.setattr(importer_service, "BASE_DIR", tmp_path)
-    with pytest.raises(HTTPException) as exc_reset:
-        import_controller.reset_to_default_spreadsheet()
-    assert exc_reset.value.status_code == 404
-
 
 def test_import_spreadsheet_controller_endpoints(seeded_db: Path, inline_threadpool: None) -> None:
     """Verify unified /api/import/spreadsheet controller success and structured errors."""
@@ -288,12 +280,13 @@ def test_controller_input_validation_and_upload_limit(
 
 
 def test_create_app_lifespan_and_spa_serving(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inline_threadpool: None
+    isolated_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
 ) -> None:
     """Verify lifespan auto-seeding and SPA serving with and without compiled frontend."""
-    db_file = tmp_path / "spa_test.db"
-    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(db_file))
-
+    _ = isolated_db
     # 1) With fake dist folder containing assets + index.html + robots.txt
     fake_dist = tmp_path / "dist"
     (fake_dist / "assets").mkdir(parents=True)
@@ -420,30 +413,30 @@ def test_security_path_traversal_csrf_host_auth_and_headers(
     assert bad_host.status_code == 400
 
     # 4) CSRF protection blocks cross-site and headerless mutating POSTs (multipart & bodyless)
-    cross_site_reset = client.request(
+    cross_site_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         headers={"sec-fetch-site": "cross-site", "origin": "https://evil.example.com"},
     )
-    assert cross_site_reset.status_code == 403
+    assert cross_site_post.status_code == 403
 
     bad_origin_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         headers={"origin": "https://evil.example.com"},
     )
     assert bad_origin_post.status_code == 403
 
     headerless_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         include_csrf=False,
     )
     assert headerless_post.status_code == 403
 
     same_origin_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         headers={
             "sec-fetch-site": "same-origin",
             "origin": "http://127.0.0.1:8000",
@@ -452,27 +445,22 @@ def test_security_path_traversal_csrf_host_auth_and_headers(
     assert same_origin_post.status_code == 200
 
 
-def test_security_optional_bearer_token_auth(
+def test_security_session_cookie_auth_required(
     seeded_db: Path,
-    monkeypatch: pytest.MonkeyPatch,
     inline_threadpool: None,
 ) -> None:
-    """Verify WEALTH_WATCHER_API_TOKEN protects API routes while leaving /api/health open."""
+    """Verify protected API routes require a sealed session cookie while /api/health stays open."""
     _ = seeded_db, inline_threadpool
-    monkeypatch.setenv("WEALTH_WATCHER_API_TOKEN", "test-secret-token")
-    authed_client = AsgiClient(main_module.create_app())
-    assert authed_client.request("GET", "/api/health").status_code == 200
+    anon_client = AsgiClient(main_module.create_app(), auto_cookie=False)
+    assert anon_client.request("GET", "/api/health").status_code == 200
+    assert anon_client.request("GET", "/api/dashboard").status_code == 401
 
-    no_tok = authed_client.request("GET", "/api/dashboard")
-    assert no_tok.status_code == 401
-    assert no_tok.headers["www-authenticate"] == "Bearer"
-
-    bad_tok = authed_client.request(
-        "GET", "/api/dashboard", headers={"authorization": "Bearer wrong"}
+    bad_cookie = anon_client.request(
+        "GET", "/api/dashboard", headers={"cookie": "ww_session=invalid-token"}
     )
-    assert bad_tok.status_code == 401
+    assert bad_cookie.status_code == 401
 
-    ok_tok = authed_client.request(
-        "GET", "/api/dashboard", headers={"authorization": "Bearer test-secret-token"}
-    )
-    assert ok_tok.status_code == 200
+    # Guest login issues a valid HttpOnly cookie and unlocks /api/dashboard
+    guest_resp = anon_client.request("POST", "/api/auth/guest")
+    assert guest_resp.status_code == 200
+    assert anon_client.request("GET", "/api/dashboard").status_code == 200

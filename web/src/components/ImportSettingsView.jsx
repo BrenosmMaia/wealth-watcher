@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { formatBRL, formatDateTimeBR } from '../utils/format';
 import AdaptiveAssetForm from './AdaptiveAssetForm';
+import AdminInvitesCard from './AdminInvitesCard';
 
 const WW_EXAMPLE_COLUMNS = [
   { name: 'Data', required: true },
@@ -295,9 +296,9 @@ function SpreadsheetExampleCard({ template, notify }) {
           </div>
           <div>
             <strong style={{ color: 'var(--text-primary)' }}>Datas e números:</strong>{' '}
-            <span className="mono">DD/MM/AAAA</span> ou <span className="mono">AAAA-MM-DD</span>;
-            decimais com vírgula ou ponto; CSV com <span className="mono">,</span> ou{' '}
-            <span className="mono">;</span>.
+            <span className="mono">DD/MM/AAAA</span> ou <span className="mono">AAAA-MM-DD</span>
+            {' · decimais com vírgula ou ponto · CSV com '}
+            <span className="mono">,</span> ou <span className="mono">;</span>.
           </div>
         </div>
       )}
@@ -342,6 +343,7 @@ export default function ImportSettingsView({
   onSyncQuotes,
   syncingQuotes,
   lastSyncResult,
+  isAdmin = false,
   notify,
 }) {
   const fileRef = useRef(null);
@@ -524,8 +526,17 @@ export default function ImportSettingsView({
           </div>
         </div>
 
-        <div
+        <input
+          ref={fileRef}
+          type="file"
+          accept={isWW ? '.xlsx,.csv' : '.xlsx'}
+          style={{ display: 'none' }}
+          onChange={(e) => handleFile(e.target.files?.[0])}
+        />
+        <button
+          type="button"
           className={`dropzone ${dragging ? 'dragging' : ''}`}
+          style={{ width: '100%', font: 'inherit', color: 'inherit' }}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -538,13 +549,6 @@ export default function ImportSettingsView({
           }}
           onClick={() => fileRef.current?.click()}
         >
-          <input
-            ref={fileRef}
-            type="file"
-            accept={isWW ? '.xlsx,.csv' : '.xlsx'}
-            style={{ display: 'none' }}
-            onChange={(e) => handleFile(e.target.files?.[0])}
-          />
           <Upload size={32} color="var(--accent)" style={{ marginBottom: 10 }} />
           <div style={{ fontWeight: 700, fontSize: 15 }}>
             {uploading
@@ -558,7 +562,7 @@ export default function ImportSettingsView({
               ? 'Modelo Wealth Watcher: veja o formato exato das colunas no exemplo visual abaixo'
               : 'Formato secundário compatível com o extrato exportado do Kinvo'}
           </div>
-        </div>
+        </button>
 
         {importResult && (
           <div
@@ -621,8 +625,8 @@ export default function ImportSettingsView({
                     </tr>
                   </thead>
                   <tbody>
-                    {importError.details.map((errItem, idx) => (
-                      <tr key={`${errItem.row}-${errItem.column}-${idx}`}>
+                    {importError.details.map((errItem) => (
+                      <tr key={`${errItem.row}-${errItem.column}-${errItem.message}`}>
                         <td className="mono" style={{ whiteSpace: 'nowrap' }}>
                           {errItem.row === 1 ? 'Cabeçalho' : `Linha ${errItem.row}`}
                         </td>
@@ -679,6 +683,9 @@ export default function ImportSettingsView({
 
       {/* Visual Spreadsheet Example */}
       <SpreadsheetExampleCard template={template} notify={notify} />
+
+      {/* Admin Invite Codes Management */}
+      {isAdmin && <AdminInvitesCard notify={notify} />}
 
       {/* Compact, low-profile market sync footer bar */}
       <div

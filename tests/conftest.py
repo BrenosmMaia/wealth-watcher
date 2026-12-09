@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
-from collections.abc import Coroutine, MutableMapping
+import os
+from collections.abc import Coroutine, Generator, MutableMapping
+from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -14,9 +17,25 @@ import anyio._core._fileio as anyio_fileio
 import openpyxl
 import pytest
 from fastapi import FastAPI, routing
+from sqlalchemy import text
 from starlette import concurrency
 
-from wealth_watcher.core.database import init_db
+from wealth_watcher.core.config import (
+    DEFAULT_TEST_DATABASE_URL,
+    SESSION_COOKIE_NAME,
+    get_session_secret,
+)
+from wealth_watcher.core.context import (
+    UserSession,
+    get_current_session,
+    reset_current_session,
+    set_current_session,
+)
+from wealth_watcher.core.crypto import generate_dek, hash_password, seal_session, wrap_dek
+from wealth_watcher.core.database import get_conn, init_db
+from wealth_watcher.core.guest_store import clear_all_guest_sandboxes
+from wealth_watcher.core.rate_limit import auth_rate_limiter
+from wealth_watcher.repositories import UserRepository
 from wealth_watcher.services import ImporterService, importer_service
 
 SAMPLE_KINVO_ROWS: list[list[object]] = [
@@ -321,13 +340,28 @@ class AsgiResponse:
 class AsgiClient:
     """In-process ASGI client executing the full FastAPI middleware and routing stack."""
 
-    def __init__(self, app: FastAPI) -> None:
+    def __init__(self, app: FastAPI, *, auto_cookie: bool = True) -> None:
         """Initialize the ASGI client for a FastAPI application.
 
         Args:
             app: FastAPI application instance.
+            auto_cookie: Whether to seed the client's cookie jar from the active test session.
         """
         self.app = app
+        self.cookies: dict[str, str] = {}
+        if auto_cookie:
+            session = get_current_session()
+            if session is not None and not session.is_guest and session.dek is not None:
+                claims = {
+                    "user_id": session.user_id,
+                    "email": session.email,
+                    "name": session.name,
+                    "auth_provider": session.auth_provider,
+                    "is_guest": False,
+                    "is_admin": session.is_admin,
+                    "dek_b64": base64.b64encode(session.dek).decode("ascii"),
+                }
+                self.cookies[SESSION_COOKIE_NAME] = seal_session(claims, get_session_secret())
 
     def run_lifespan(self) -> list[MutableMapping[str, Any]]:
         """Execute ASGI lifespan startup and shutdown events.
@@ -384,6 +418,8 @@ class AsgiClient:
             req_headers.setdefault("host", "127.0.0.1:8000")
         if include_csrf and method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
             req_headers.setdefault("x-requested-with", "WealthWatcher")
+        if self.cookies and "cookie" not in req_headers:
+            req_headers["cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
         payload = body
         if json_body is not None:
             payload = json.dumps(json_body).encode("utf-8")
@@ -423,9 +459,19 @@ class AsgiClient:
         run_coro(self.app(scope, receive, send))
 
         start = next(m for m in sent if m["type"] == "http.response.start")
-        resp_headers = {
-            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in start.get("headers", [])
-        }
+        resp_headers: dict[str, str] = {}
+        for k_b, v_b in start.get("headers", []):
+            k = k_b.decode("latin-1").lower()
+            v = v_b.decode("latin-1")
+            resp_headers[k] = v
+            if k == "set-cookie":
+                jar = SimpleCookie()
+                jar.load(v)
+                for cname, morsel in jar.items():
+                    if morsel["max-age"] == "0" or morsel.value == "":
+                        self.cookies.pop(cname, None)
+                    else:
+                        self.cookies[cname] = morsel.value
         resp_body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
         return AsgiResponse(int(start["status"]), resp_headers, resp_body)
 
@@ -502,33 +548,71 @@ def sample_kinvo_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Path:
-    """Create an empty initialized SQLite database isolated to this test.
+def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Generator[str]:
+    """Reset the dedicated PostgreSQL test database and bind an authenticated test user vault.
 
     Args:
-        tmp_path: Temporary pytest directory.
         monkeypatch: Pytest monkeypatch helper.
         sample_kinvo_dir: Temporary directory with the synthetic default spreadsheet.
 
-    Returns:
-        Path to the temporary SQLite file.
+    Yields:
+        Active PostgreSQL test database URL.
     """
     _ = sample_kinvo_dir
-    db_file = tmp_path / "test_wealth.db"
-    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(db_file))
+    test_url = os.environ.get("WEALTH_WATCHER_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
+    monkeypatch.setenv("DATABASE_URL", test_url)
+    clear_all_guest_sandboxes()
+    auth_rate_limiter.clear()
     init_db()
-    return db_file
+    with get_conn() as conn:
+        conn.execute(
+            text(
+                "TRUNCATE TABLE user_transactions, user_price_overrides, "
+                "user_allocation_targets, invite_codes, users, global_settings "
+                "RESTART IDENTITY CASCADE"
+            )
+        )
+    init_db()
+
+    dek = generate_dek()
+    salt, enc_dek = wrap_dek(dek, "test-password-123")
+    user = UserRepository().create(
+        email="tester@wealthwatcher.local",
+        name="Tester",
+        auth_provider="email",
+        password_hash=hash_password("test-password-123"),
+        vault_salt=salt,
+        encrypted_dek=enc_dek,
+        is_admin=True,
+    )
+    session = UserSession(
+        user_id=int(user["id"]),
+        email=str(user["email"]),
+        name=str(user["name"]),
+        auth_provider="email",
+        is_guest=False,
+        guest_id=None,
+        is_admin=True,
+        dek=dek,
+    )
+    token = set_current_session(session)
+    try:
+        yield test_url
+    finally:
+        reset_current_session(token)
+        clear_all_guest_sandboxes()
+        auth_rate_limiter.clear()
 
 
 @pytest.fixture
-def seeded_db(isolated_db: Path) -> Path:
-    """Seed the isolated SQLite database from the synthetic default Kinvo spreadsheet.
+def seeded_db(isolated_db: str) -> str:
+    """Seed the isolated PostgreSQL test database from the synthetic default Kinvo spreadsheet.
 
     Args:
-        isolated_db: Initialized empty SQLite database path.
+        isolated_db: Initialized empty PostgreSQL test database URL.
 
     Returns:
-        Path to the seeded SQLite file.
+        Active PostgreSQL test database URL.
     """
     result = ImporterService().seed_default_if_empty()
     assert result is not None

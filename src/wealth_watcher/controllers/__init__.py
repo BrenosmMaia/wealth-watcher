@@ -1,5 +1,6 @@
 """HTTP presentation layer (FastAPI controllers / routers)."""
 
+from .auth_controller import router as auth_router
 from .dashboard_controller import router as dashboard_router
 from .import_controller import router as import_router
 from .portfolio_controller import router as portfolio_router
@@ -8,6 +9,7 @@ from .settings_controller import router as settings_router
 from .transaction_controller import router as transaction_router
 
 ALL_ROUTERS = (
+    auth_router,
     dashboard_router,
     portfolio_router,
     transaction_router,
@@ -18,6 +20,7 @@ ALL_ROUTERS = (
 
 __all__ = [
     "ALL_ROUTERS",
+    "auth_router",
     "dashboard_router",
     "import_router",
     "portfolio_router",

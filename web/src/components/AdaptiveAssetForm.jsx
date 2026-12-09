@@ -72,11 +72,12 @@ export default function AdaptiveAssetForm({ onSuccess, notify, submitLabel = 'Ca
   const [submitting, setSubmitting] = useState(false);
   const isMarket = MARKET_KINDS.has(kind);
 
-  useEffect(() => {
+  const handleKindChange = (nextKind) => {
+    setKind(nextKind);
     setVerifiedAsset(null);
     setValidationError('');
     setSuggestions([]);
-  }, [kind]);
+  };
 
   useEffect(() => {
     if (
@@ -129,6 +130,33 @@ export default function AdaptiveAssetForm({ onSuccess, notify, submitLabel = 'Ca
     }
   };
 
+  const buildPayload = (qty, price, txCost) => {
+    const isFixed = kind === 'Renda Fixa';
+    const isTreasury = kind === 'Tesouro Direto';
+    const isFund = kind === 'Fundo';
+    return {
+      asset_kind: kind,
+      date,
+      institution: institution.trim(),
+      quantity: qty,
+      unit_price: price,
+      cost: txCost,
+      notes: notes.trim(),
+      symbol: isMarket ? verifiedAsset.symbol : '',
+      fixed_instrument: isFixed ? fixedInstrument : '',
+      fixed_indexer: isFixed ? fixedIndexer : '',
+      fixed_rate: isFixed ? Number(String(fixedRate).replace(',', '.')) : null,
+      fixed_issuer: isFixed ? fixedIssuer.trim() : '',
+      maturity_date: isFixed ? maturityDate : '',
+      treasury_bond: isTreasury ? treasuryBond : '',
+      maturity_year: isTreasury ? Number(maturityYear) : null,
+      currency_code: kind === 'Moeda' ? currencyCode : '',
+      fund_category: isFund ? fundCategory : '',
+      fund_name: isFund ? fundName.trim() : '',
+      fund_cnpj: isFund ? fundCnpj.trim() : '',
+    };
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (isMarket && !verifiedAsset) {
@@ -145,31 +173,9 @@ export default function AdaptiveAssetForm({ onSuccess, notify, submitLabel = 'Ca
       return;
     }
 
-    const payload = {
-      asset_kind: kind,
-      date,
-      institution: institution.trim(),
-      quantity: qty,
-      unit_price: price,
-      cost: txCost,
-      notes: notes.trim(),
-      symbol: isMarket ? verifiedAsset.symbol : '',
-      fixed_instrument: kind === 'Renda Fixa' ? fixedInstrument : '',
-      fixed_indexer: kind === 'Renda Fixa' ? fixedIndexer : '',
-      fixed_rate: kind === 'Renda Fixa' ? Number(String(fixedRate).replace(',', '.')) : null,
-      fixed_issuer: kind === 'Renda Fixa' ? fixedIssuer.trim() : '',
-      maturity_date: kind === 'Renda Fixa' ? maturityDate : '',
-      treasury_bond: kind === 'Tesouro Direto' ? treasuryBond : '',
-      maturity_year: kind === 'Tesouro Direto' ? Number(maturityYear) : null,
-      currency_code: kind === 'Moeda' ? currencyCode : '',
-      fund_category: kind === 'Fundo' ? fundCategory : '',
-      fund_name: kind === 'Fundo' ? fundName.trim() : '',
-      fund_cnpj: kind === 'Fundo' ? fundCnpj.trim() : '',
-    };
-
     setSubmitting(true);
     try {
-      const created = await api.registerValidatedAsset(payload);
+      const created = await api.registerValidatedAsset(buildPayload(qty, price, txCost));
       notify?.(`Ativo "${created.product}" cadastrado com sucesso!`, 'success');
       setSymbol('');
       setVerifiedAsset(null);
@@ -196,7 +202,7 @@ export default function AdaptiveAssetForm({ onSuccess, notify, submitLabel = 'Ca
             id="adaptive-kind"
             className="select"
             value={kind}
-            onChange={(e) => setKind(e.target.value)}
+            onChange={(e) => handleKindChange(e.target.value)}
           >
             {ASSET_KINDS.map((k) => (
               <option key={k} value={k}>
