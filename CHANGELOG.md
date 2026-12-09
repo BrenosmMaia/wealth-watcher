@@ -7,17 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.0] - 2026-12-08
 
-### Changed
-
-- **PostgreSQL 16 Migration**: Replaced SQLite with PostgreSQL 16 everywhere (local development, Docker Compose, CI, and production) using **SQLAlchemy 2.0 Core** and **`psycopg[binary]` v3**, with connection pooling (`pool_pre_ping=True`) and `DATABASE_URL` normalization (`postgres://` / `postgresql://` → `postgresql+psycopg://`).
-- **Repositories**: Migrated `TransactionRepository`, `PriceRepository`, `SettingsRepository`, and `TargetRepository` to SQLAlchemy 2.0 Core with native PostgreSQL `ON CONFLICT DO UPDATE` upserts and `RETURNING` clauses.
-- **Docker & CI**: Updated `docker-compose.yml` to run a hardened `postgres:16-alpine` service (`wealth_watcher_pgdata` volume) alongside `wealth-watcher`; updated `Dockerfile` to run `alembic upgrade head` on startup; wired PostgreSQL 16 service containers into `.github/workflows/ci.yml` and `.github/workflows/security.yml`.
-- **Startup Auto-Seeding**: Added `WEALTH_WATCHER_AUTO_SEED` environment flag (disabled by default in `docker-compose.yml` for production safety).
-
 ### Added
 
-- **Alembic Migrations**: Added `alembic.ini`, `migrations/env.py`, and initial revision `0001_initial_schema` for versioned PostgreSQL schema evolution.
-- **Makefile Database Targets**: Added `make db-up`, `make db-down`, and `make db-upgrade`.
+- **Login e contas multiusuário**: tela de entrada com **Entrar com e-mail**, **Criar conta**, **Entrar com Google** (OAuth 2.0) e **Entrar como convidado**.
+- **Cofre Zero-Knowledge no PostgreSQL**: dados de carteira cifrados por usuário com `AES-256-GCM` + `Argon2id` (chave nunca salva em claro no banco), usando sessões em cookie `HttpOnly` selado.
+- **Modo Convidado**: sandbox em memória com carteira fictícia (sem gravação no banco) e banner para criação de conta.
+- **Convites `XXX-XXX`**: cadastro controlado por códigos sem caracteres ambíguos, com painel admin em **Importar & Ajustes** e comando `make invite-new`.
+- **Migrações com Alembic**: adicionados `alembic.ini`, revisões `0001_initial_schema` e `0002_auth_and_encrypted_vault`, e targets `make db-up`, `make db-down` e `make db-upgrade`.
+
+### Changed
+
+- **Migração para PostgreSQL 16**: substituição completa do SQLite por PostgreSQL 16 (SQLAlchemy 2.0 Core + `psycopg` v3) em desenvolvimento local, Docker Compose e CI.
+- **Tema claro como padrão** na interface web.
+
+### Removed
+
+- Removidos o antigo `WEALTH_WATCHER_API_TOKEN` e o auto-seed de planilha Kinvo no startup.
 
 ## [0.2.0] - 2026-12-08
 
