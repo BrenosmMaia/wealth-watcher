@@ -4,23 +4,29 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
-from wealth_watcher.services import PerformanceService, PortfolioService
+from wealth_watcher.services import PerformanceService, PortfolioService, SettingsService
 
 router = APIRouter(prefix="/api", tags=["Dashboard"])
 _portfolio_service = PortfolioService()
 _performance_service = PerformanceService()
+_settings_service = SettingsService()
 
 
 @router.get("/health")
 def health() -> dict[str, Any]:
-    """Return a lightweight health-check payload.
+    """Return a readiness health-check payload verifying PostgreSQL connectivity.
 
     Returns:
         Service status dictionary.
+
+    Raises:
+        HTTPException: 503 if PostgreSQL is unreachable.
     """
-    return {"status": "ok", "service": "wealth-watcher"}
+    if not _settings_service.check_health():
+        raise HTTPException(status_code=503, detail="Banco de dados indisponível")
+    return {"status": "ok", "service": "wealth-watcher", "database": "ok"}
 
 
 @router.get("/dashboard")

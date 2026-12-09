@@ -147,6 +147,18 @@ def get_allowed_hosts() -> list[str]:
     return parsed or list(DEFAULT_ALLOWED_HOSTS)
 
 
+def has_configured_session_secret() -> bool:
+    """Return whether an explicit ``SESSION_SECRET`` environment variable is configured.
+
+    Returns:
+        ``True`` if ``WEALTH_WATCHER_SESSION_SECRET`` or ``SESSION_SECRET`` is non-empty.
+    """
+    return bool(
+        os.environ.get("WEALTH_WATCHER_SESSION_SECRET", "").strip()
+        or os.environ.get("SESSION_SECRET", "").strip()
+    )
+
+
 def get_session_secret() -> bytes:
     """Resolve the 32-byte AES-256 key used to seal ``HttpOnly`` session cookies.
 

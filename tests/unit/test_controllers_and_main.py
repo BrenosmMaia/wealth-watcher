@@ -34,7 +34,6 @@ from wealth_watcher.models.schemas import (
     TargetsPayload,
     TransactionPayload,
 )
-from wealth_watcher.services import importer_service
 
 pytestmark = pytest.mark.unit
 
@@ -175,13 +174,6 @@ def test_all_controller_endpoints_and_http_errors(
     with pytest.raises(HTTPException) as exc_imp:
         run_coro(import_controller.import_kinvo_file(upload_bad, mode="merge"))
     assert exc_imp.value.status_code == 400
-
-    assert import_controller.reset_to_default_spreadsheet()["inserted"] == SAMPLE_KINVO_TX_COUNT
-
-    monkeypatch.setattr(importer_service, "BASE_DIR", tmp_path)
-    with pytest.raises(HTTPException) as exc_reset:
-        import_controller.reset_to_default_spreadsheet()
-    assert exc_reset.value.status_code == 404
 
 
 def test_import_spreadsheet_controller_endpoints(seeded_db: Path, inline_threadpool: None) -> None:
@@ -421,30 +413,30 @@ def test_security_path_traversal_csrf_host_auth_and_headers(
     assert bad_host.status_code == 400
 
     # 4) CSRF protection blocks cross-site and headerless mutating POSTs (multipart & bodyless)
-    cross_site_reset = client.request(
+    cross_site_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         headers={"sec-fetch-site": "cross-site", "origin": "https://evil.example.com"},
     )
-    assert cross_site_reset.status_code == 403
+    assert cross_site_post.status_code == 403
 
     bad_origin_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         headers={"origin": "https://evil.example.com"},
     )
     assert bad_origin_post.status_code == 403
 
     headerless_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         include_csrf=False,
     )
     assert headerless_post.status_code == 403
 
     same_origin_post = client.request(
         "POST",
-        "/api/import/reset-default",
+        "/api/auth/logout",
         headers={
             "sec-fetch-site": "same-origin",
             "origin": "http://127.0.0.1:8000",

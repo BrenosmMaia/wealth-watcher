@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import re
 import secrets
 from typing import Any
@@ -381,7 +382,8 @@ class AuthService:
             if sealed_state_cookie
             else None
         )
-        if not state_claims or state_claims.get("state") != state:
+        expected_state = str(state_claims.get("state") or "") if state_claims else ""
+        if not expected_state or not hmac.compare_digest(expected_state, state):
             raise AuthenticationError("Estado OAuth inválido ou expirado")
 
         client_id, client_secret, redirect_uri = cfg
@@ -413,12 +415,14 @@ class AuthService:
         google_sub = str(info.get("sub") or "").strip()
         email = str(info.get("email") or "").strip().lower()
         name = str(info.get("name") or email.split("@", 1)[0]).strip()
-        if not google_sub or not email:
-            raise AuthenticationError("Perfil do Google incompleto")
+        if not google_sub or not email or info.get("email_verified") is not True:
+            raise AuthenticationError("Perfil do Google incompleto ou e-mail não verificado")
 
-        existing = self._user_repo.get_by_google_sub(google_sub) or self._user_repo.get_by_email(
-            email
-        )
+        existing = self._user_repo.get_by_google_sub(google_sub)
+        if existing is None and self._user_repo.get_by_email(email) is not None:
+            raise AuthenticationError(
+                "Já existe uma conta cadastrada com este e-mail; entre com seu método original"
+            )
         if existing is not None:
             pending_claims = {
                 "mode": "unlock",

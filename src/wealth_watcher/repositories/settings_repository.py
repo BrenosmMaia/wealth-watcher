@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 
 from wealth_watcher.core.config import DEFAULT_SETTINGS
 from wealth_watcher.core.database import get_conn, global_settings_table
@@ -11,6 +12,20 @@ from wealth_watcher.core.database import get_conn, global_settings_table
 
 class SettingsRepository:
     """Data access repository for the ``global_settings`` key-value table."""
+
+    def ping(self) -> bool:
+        """Verify PostgreSQL connectivity with a lightweight ``SELECT 1`` probe.
+
+        Returns:
+            ``True`` when PostgreSQL responds, ``False`` otherwise.
+        """
+        try:
+            with get_conn() as conn:
+                conn.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            return False
+        else:
+            return True
 
     def get_all(self) -> dict[str, str]:
         """Load persisted global benchmarks merged over application defaults.

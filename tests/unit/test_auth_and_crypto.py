@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import base64
 import time
+from importlib import metadata as importlib_metadata
 from typing import Any
 
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from tests.conftest import AsgiClient
 from wealth_watcher import main as main_module
-from wealth_watcher.core import guest_store
+from wealth_watcher.core import guest_store, rate_limit
 from wealth_watcher.core.config import get_session_secret
 from wealth_watcher.core.context import (
     UserSession,
@@ -40,8 +42,10 @@ from wealth_watcher.core.crypto import (
     wrap_dek,
 )
 from wealth_watcher.core.database import get_conn, user_transactions_table
+from wealth_watcher.models.domain import ValidationError
 from wealth_watcher.repositories import (
     PriceRepository,
+    SettingsRepository,
     TargetRepository,
     TransactionRepository,
     UserRepository,
@@ -80,7 +84,12 @@ def _make_fake_google_client(state_mode: dict[str, Any]) -> type:
         async def get(self, _url: str, **_kw: Any) -> _FakeOAuthResp:
             return _FakeOAuthResp(
                 state_mode["info_status"],
-                {"sub": state_mode["sub"], "email": state_mode["email"], "name": "Google User"},
+                {
+                    "sub": state_mode["sub"],
+                    "email": state_mode["email"],
+                    "email_verified": state_mode.get("email_verified", True),
+                    "name": "Google User",
+                },
             )
 
     return _FakeClient
@@ -473,10 +482,12 @@ def test_google_oauth_setup_unlock_and_vault_reset(
     monkeypatch.setattr(httpx, "AsyncClient", _make_fake_google_client(state_mode))
 
     # Start OAuth flow
-    start = client.request("GET", "/api/auth/google/start")
-    assert start.status_code == 302
-    loc = start.headers["location"]
-    oauth_state = loc.split("state=")[1].split("&")[0]
+    oauth_state = (
+        client.request("GET", "/api/auth/google/start")
+        .headers["location"]
+        .split("state=")[1]
+        .split("&")[0]
+    )
 
     # Bad state rejected
     assert (
@@ -486,12 +497,14 @@ def test_google_oauth_setup_unlock_and_vault_reset(
         == 401
     )
 
-    # Token HTTP error, missing access_token, userinfo error, incomplete profile
+    # Token HTTP error, missing access_token, userinfo error, incomplete/unverified profile
     for patch in (
         {"token_status": 400},
         {"token_status": 200, "access_token": ""},
         {"access_token": "gtok", "info_status": 500},
         {"info_status": 200, "sub": ""},
+        {"sub": "g-sub-1", "email_verified": False},
+        {"email_verified": True, "email": "tester@wealthwatcher.local"},
     ):
         state_mode.update(patch)
         assert (
@@ -500,6 +513,7 @@ def test_google_oauth_setup_unlock_and_vault_reset(
             ).status_code
             == 401
         )
+    state_mode["email"] = "guser@gmail.com"
 
     # Valid new Google user callback -> redirects to google-setup
     state_mode.update(
@@ -664,3 +678,62 @@ def test_auth_edge_branches_for_full_coverage(
         ).status_code
         == 401
     )
+
+    # 4) Duplicate email IntegrityError guard in UserRepository.create
+    with pytest.raises(ValidationError, match="Já existe uma conta"):
+        user_repo.create(
+            email="tester@wealthwatcher.local",
+            name="Dup",
+            auth_provider="email",
+            vault_salt=b"0" * 16,
+            encrypted_dek=b"x" * 32,
+            is_admin=False,
+        )
+
+
+def test_rate_limiter_and_healthcheck_readiness(
+    isolated_db: str,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
+) -> None:
+    """Verify sliding-window auth rate limiting (429), DB healthcheck (503), and version info."""
+    _ = isolated_db, inline_threadpool
+    app = main_module.create_app()
+    client = AsgiClient(app, auto_cookie=False)
+
+    limiter = rate_limit.SlidingWindowRateLimiter(max_requests=2, window_seconds=10)
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", 2)
+    assert limiter.allow("k1", now=100.0) is True
+    assert limiter.allow("k1", now=101.0) is True
+    assert limiter.allow("k1", now=102.0) is False
+    assert limiter.allow("k1", now=111.0) is True
+    assert limiter.allow("k2", now=111.0) is True
+    assert limiter.allow("k3", now=111.0) is True
+    limiter.clear()
+
+    monkeypatch.setattr(rate_limit.auth_rate_limiter, "max_requests", 1)
+    rate_limit.auth_rate_limiter.clear()
+    _first = client.request(
+        "POST", "/api/auth/login", json_body={"email": "nobody@ww.local", "password": "x"}
+    )
+    second = client.request(
+        "POST", "/api/auth/login", json_body={"email": "nobody@ww.local", "password": "x"}
+    )
+    assert second.status_code == 429
+    assert "retry-after" in second.headers
+
+    monkeypatch.setenv("SESSION_SECRET", "prod-secret")
+    assert any(e["type"] == "lifespan.startup.complete" for e in client.run_lifespan())
+
+    def _fail_version(_name: str) -> str:
+        raise importlib_metadata.PackageNotFoundError("wealth-watcher")
+
+    monkeypatch.setattr(importlib_metadata, "version", _fail_version)
+    assert main_module._get_app_version() == "0.3.0"
+
+    def _boom_conn() -> Any:
+        raise SQLAlchemyError("down")
+
+    monkeypatch.setattr("wealth_watcher.repositories.settings_repository.get_conn", _boom_conn)
+    assert SettingsRepository().ping() is False
+    assert client.request("GET", "/api/health").status_code == 503

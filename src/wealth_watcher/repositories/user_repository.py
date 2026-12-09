@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import delete, insert, select, update
+from sqlalchemy.exc import IntegrityError
 
 from wealth_watcher.core.database import (
     get_conn,
@@ -13,6 +14,7 @@ from wealth_watcher.core.database import (
     user_transactions_table,
     users_table,
 )
+from wealth_watcher.models.domain import ValidationError
 
 
 class UserRepository:
@@ -102,9 +104,12 @@ class UserRepository:
             )
             .returning(u)
         )
-        with get_conn() as conn:
-            row = conn.execute(stmt).mappings().one()
-            return dict(row)
+        try:
+            with get_conn() as conn:
+                row = conn.execute(stmt).mappings().one()
+                return dict(row)
+        except IntegrityError as exc:
+            raise ValidationError("Já existe uma conta cadastrada com este e-mail") from exc
 
     def reset_vault(
         self,

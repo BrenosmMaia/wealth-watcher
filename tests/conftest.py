@@ -34,6 +34,7 @@ from wealth_watcher.core.context import (
 from wealth_watcher.core.crypto import generate_dek, hash_password, seal_session, wrap_dek
 from wealth_watcher.core.database import get_conn, init_db
 from wealth_watcher.core.guest_store import clear_all_guest_sandboxes
+from wealth_watcher.core.rate_limit import auth_rate_limiter
 from wealth_watcher.repositories import UserRepository
 from wealth_watcher.services import ImporterService, importer_service
 
@@ -561,6 +562,7 @@ def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Gene
     test_url = os.environ.get("WEALTH_WATCHER_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
     monkeypatch.setenv("DATABASE_URL", test_url)
     clear_all_guest_sandboxes()
+    auth_rate_limiter.clear()
     init_db()
     with get_conn() as conn:
         conn.execute(
@@ -599,6 +601,7 @@ def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Gene
     finally:
         reset_current_session(token)
         clear_all_guest_sandboxes()
+        auth_rate_limiter.clear()
 
 
 @pytest.fixture
