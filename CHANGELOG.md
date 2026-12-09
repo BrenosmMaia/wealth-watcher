@@ -5,6 +5,20 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-08
+
+### Added
+
+- **Simulador Tab (`POST /api/simulator/simulate`, `GET /api/simulator/price`)**: New sidebar tab below **Proventos & Vendas** to simulate historical single-asset returns (`Ação`, `BDR`, `FII`, `ETF`, `Criptomoeda`, `Moeda`, `Renda Fixa` `% CDI`/`Prefixado`/`IPCA+`, and `Tesouro Direto`) using Yahoo Finance total-return (`adjclose`) and BCB SGS daily CDI / monthly IPCA series, with multi-asset comparison lines, `%` vs. `R$` toggle, optional **CDI** and **Ibovespa** benchmarks, optional custom entry price override, and browser `localStorage` persistence.
+- **Daily Asset Return History (`GET /api/simulator/asset-history`)**: Reconstructs daily returns and invested vs. equity progression for any portfolio position from real ledger events combined with daily market/curve valuation.
+- **Extended Performance Periods**: Added **Últimos 3 anos (`36m`)**, **Últimos 2 anos (`24m`)**, and **Personalizado (`custom` `De`/`Até`)** period filters in **Rentabilidade**.
+- **In-Memory Caching & Auto Quote Sync**: Added 10-minute backend RAM cache for public Yahoo Finance benchmarks (`^BVSP`, `^GSPC`), frontend RAM cache for the **Rentabilidade** tab (invalidated on data mutations/logout), and silent background market-quote sync on login when quotes are older than 15 minutes.
+
+### Changed
+
+- **Asset Detail Drawer**: Replaced the average-price chart with daily **Rentabilidade (%)** and **Aplicado vs. Saldo (R$)** charts, and reorganized highlight KPI cards (**Saldo Atual**, **Valor Aplicado**, **Lucro Não Realizado** in `%` + `R$`, **Preço Médio**, and **Preço Atual**).
+- **Performance UI & Chart Readability**: Grouped preset periods into a compact dropdown alongside a separate **Personalizado** toggle, and updated chart axis tick colors to theme-aware `var(--text-secondary)` for crisp contrast in both light and dark modes.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
