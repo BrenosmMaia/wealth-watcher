@@ -223,7 +223,12 @@ export const api = {
 
   getIncome: () => request('/income'),
 
-  getPerformance: (period = 'all') => request(`/performance?period=${encodeURIComponent(period)}`),
+  getPerformance: (period = 'all', { dateFrom = '', dateTo = '' } = {}) => {
+    const qs = new URLSearchParams({ period });
+    if (dateFrom) qs.set('date_from', dateFrom);
+    if (dateTo) qs.set('date_to', dateTo);
+    return request(`/performance?${qs.toString()}`);
+  },
 
   getSettings: () => request('/settings'),
 
@@ -233,4 +238,24 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+
+  lookupSimulatorPrice: ({ assetKind, purchaseDate, symbol = '', currencyCode = '' }) => {
+    const qs = new URLSearchParams({
+      asset_kind: assetKind,
+      purchase_date: purchaseDate,
+    });
+    if (symbol) qs.set('symbol', symbol);
+    if (currencyCode) qs.set('currency_code', currencyCode);
+    return request(`/simulator/price?${qs.toString()}`);
+  },
+
+  runSimulation: (payload) =>
+    request('/simulator/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getAssetReturnHistory: (product) =>
+    request(`/simulator/asset-history?product=${encodeURIComponent(product)}`),
 };

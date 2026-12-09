@@ -16,11 +16,13 @@ import {
 import { api } from '../api';
 import { formatPct } from '../utils/format';
 
-const PERIODS = [
+const PRESET_PERIODS = [
   { id: 'all', label: 'Desde o início' },
-  { id: '12m', label: '12 meses' },
+  { id: '36m', label: 'Últimos 3 anos' },
+  { id: '24m', label: 'Últimos 2 anos' },
+  { id: '12m', label: 'Últimos 12 meses' },
   { id: 'ytd', label: 'No ano (YTD)' },
-  { id: '6m', label: '6 meses' },
+  { id: '6m', label: 'Últimos 6 meses' },
 ];
 
 const SERIES_CONFIG = [
@@ -162,13 +164,13 @@ function ReturnBarChartCard({
               />
               <XAxis
                 dataKey="label"
-                tick={{ fill: '#cbd5e1', fontSize: 11 }}
-                axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+                tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                axisLine={{ stroke: 'var(--border-strong)' }}
               />
               <YAxis
                 tickFormatter={(v) => `${v}%`}
-                tick={{ fill: '#cbd5e1', fontSize: 11 }}
-                axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+                tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                axisLine={{ stroke: 'var(--border-strong)' }}
                 width={56}
               />
               <ReferenceLine y={0} stroke="rgba(148,163,184,0.35)" />
@@ -221,10 +223,19 @@ function ReturnBarChartCard({
   );
 }
 
+const performanceCache = new Map();
+
+export function clearPerformanceCache() {
+  performanceCache.clear();
+}
+
 export default function PerformanceView({ refreshKey }) {
   const [period, setPeriod] = useState('all');
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+  const cacheKey = `${refreshKey}:${period}:${period === 'custom' ? `${customFrom}:${customTo}` : ''}`;
+  const [data, setData] = useState(() => performanceCache.get(cacheKey) || null);
+  const [loading, setLoading] = useState(() => !performanceCache.has(cacheKey));
   const [error, setError] = useState(null);
   const [visibleSeries, setVisibleSeries] = useState({
     portfolio: true,
@@ -237,22 +248,39 @@ export default function PerformanceView({ refreshKey }) {
   const [yearlyBarSeries, setYearlyBarSeries] = useState(DEFAULT_BAR_SERIES);
 
   const loadPerformance = useCallback(async () => {
+    const rangeKey = period === 'custom' ? `${customFrom}:${customTo}` : '';
+    const key = `${refreshKey}:${period}:${rangeKey}`;
+    const cached = performanceCache.get(key);
+    if (cached) {
+      setData(cached);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getPerformance(period);
+      const res = await api.getPerformance(
+        period,
+        period === 'custom' ? { dateFrom: customFrom, dateTo: customTo } : {}
+      );
+      for (const existingKey of performanceCache.keys()) {
+        if (!existingKey.startsWith(`${refreshKey}:`)) {
+          performanceCache.delete(existingKey);
+        }
+      }
+      performanceCache.set(key, res);
       setData(res);
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [period]);
+  }, [period, refreshKey, customFrom, customTo]);
 
   useEffect(() => {
-    void refreshKey;
     loadPerformance();
-  }, [loadPerformance, refreshKey]);
+  }, [loadPerformance]);
 
   const toggleSeries = (key) => {
     if (key === 'portfolio') return;
@@ -315,18 +343,86 @@ export default function PerformanceView({ refreshKey }) {
             Retorno ponderado pelo tempo (Modified Dietz) em {data?.months_count || 0} meses
           </div>
         </div>
-        <div className="filter-bar">
-          {PERIODS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className={`btn btn-sm ${period === p.id ? 'btn-primary' : ''}`}
-              onClick={() => setPeriod(p.id)}
-            >
-              {p.label}
-            </button>
-          ))}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <label
+            htmlFor="perf-period-select"
+            className="text-muted"
+            style={{ fontSize: '0.8rem', fontWeight: 600 }}
+          >
+            Período
+          </label>
+          <select
+            id="perf-period-select"
+            className="select"
+            style={{ width: 'auto', minWidth: 170, padding: '6px 12px', fontSize: '0.84rem' }}
+            value={period === 'custom' ? '' : period}
+            onChange={(e) => {
+              if (e.target.value) setPeriod(e.target.value);
+            }}
+          >
+            {period === 'custom' && (
+              <option value="" disabled>
+                Período personalizado
+              </option>
+            )}
+            {PRESET_PERIODS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={`btn btn-sm ${period === 'custom' ? 'btn-primary' : ''}`}
+            onClick={() => setPeriod((prev) => (prev === 'custom' ? 'all' : 'custom'))}
+          >
+            Personalizado
+          </button>
         </div>
+        {period === 'custom' && (
+          <div
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              flexWrap: 'wrap',
+              paddingTop: 10,
+              borderTop: '1px solid var(--border-subtle)',
+            }}
+          >
+            <label
+              htmlFor="perf-custom-from"
+              className="text-muted"
+              style={{ fontSize: '0.8rem', fontWeight: 600 }}
+            >
+              De
+            </label>
+            <input
+              id="perf-custom-from"
+              type="month"
+              className="input mono"
+              style={{ width: 155, padding: '6px 10px' }}
+              value={customFrom}
+              onChange={(e) => setCustomFrom(e.target.value)}
+            />
+            <label
+              htmlFor="perf-custom-to"
+              className="text-muted"
+              style={{ fontSize: '0.8rem', fontWeight: 600 }}
+            >
+              Até
+            </label>
+            <input
+              id="perf-custom-to"
+              type="month"
+              className="input mono"
+              style={{ width: 155, padding: '6px 10px' }}
+              value={customTo}
+              onChange={(e) => setCustomTo(e.target.value)}
+            />
+          </div>
+        )}
       </div>
 
       <div className="kpi-grid">
@@ -427,13 +523,13 @@ export default function PerformanceView({ refreshKey }) {
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.14)" />
                 <XAxis
                   dataKey="label"
-                  tick={{ fill: '#cbd5e1', fontSize: 11 }}
-                  axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+                  tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                  axisLine={{ stroke: 'var(--border-strong)' }}
                 />
                 <YAxis
                   tickFormatter={(v) => `${v}%`}
-                  tick={{ fill: '#cbd5e1', fontSize: 11 }}
-                  axisLine={{ stroke: 'rgba(148,163,184,0.2)' }}
+                  tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                  axisLine={{ stroke: 'var(--border-strong)' }}
                   width={56}
                 />
                 <Tooltip

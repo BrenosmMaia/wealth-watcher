@@ -1,18 +1,27 @@
 import { Plus, RefreshCw, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import AssetDetailDrawer from './components/AssetDetailDrawer';
 import DashboardView from './components/DashboardView';
 import ImportSettingsView from './components/ImportSettingsView';
 import IncomeView from './components/IncomeView';
 import LoginView from './components/LoginView';
-import PerformanceView from './components/PerformanceView';
+import PerformanceView, { clearPerformanceCache } from './components/PerformanceView';
 import PositionsView from './components/PositionsView';
 import RebalanceView from './components/RebalanceView';
 import Sidebar, { NAV_ITEMS } from './components/Sidebar';
+import SimulatorView from './components/SimulatorView';
 import TransactionModal from './components/TransactionModal';
 import TransactionsView from './components/TransactionsView';
 import { formatDateBR } from './utils/format';
+
+const AUTO_SYNC_STALE_MS = 15 * 60 * 1000;
+
+function isQuoteSyncStale(lastSyncIso) {
+  if (!lastSyncIso) return true;
+  const ts = Date.parse(lastSyncIso);
+  return Number.isNaN(ts) || Date.now() - ts > AUTO_SYNC_STALE_MS;
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -32,6 +41,7 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [authState, setAuthState] = useState(null);
   const [loginInitialMode, setLoginInitialMode] = useState('login');
+  const autoSyncedRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -88,6 +98,8 @@ export default function App() {
 
   const handleAuthenticated = useCallback(
     async (session) => {
+      autoSyncedRef.current = false;
+      clearPerformanceCache();
       setAuthState(session);
       setActiveTab('dashboard');
       setSelectedAsset(null);
@@ -103,6 +115,8 @@ export default function App() {
     } catch {
       // ignore
     }
+    autoSyncedRef.current = false;
+    clearPerformanceCache();
     setLoginInitialMode(nextMode);
     setDashboard(null);
     setSelectedAsset(null);
@@ -119,6 +133,36 @@ export default function App() {
     await loadDashboard();
     setRefreshKey((k) => k + 1);
   }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!authState?.authenticated || !dashboard || autoSyncedRef.current) return;
+    if (!dashboard.positions?.length) return;
+    if (!isQuoteSyncStale(dashboard.settings?.last_quote_sync)) {
+      autoSyncedRef.current = true;
+      return;
+    }
+    autoSyncedRef.current = true;
+    let cancelled = false;
+    setSyncingQuotes(true);
+    api
+      .syncMarketPrices()
+      .then((res) => {
+        if (cancelled) return;
+        setLastSyncResult(res);
+        if (res.updated_count > 0 || Object.keys(res.benchmarks || {}).length > 0) {
+          handleRefresh();
+        }
+      })
+      .catch(() => {
+        // Silent background sync: keep fallback/cached prices if offline
+      })
+      .finally(() => {
+        if (!cancelled) setSyncingQuotes(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authState?.authenticated, dashboard, handleRefresh]);
 
   const handleSyncQuotes = async () => {
     setSyncingQuotes(true);
@@ -322,6 +366,10 @@ export default function App() {
                   hideValues={hideValues}
                   onSelectAsset={setSelectedAsset}
                 />
+              )}
+
+              {activeTab === 'simulator' && (
+                <SimulatorView hideValues={hideValues} notify={notify} />
               )}
 
               {activeTab === 'settings' && (
