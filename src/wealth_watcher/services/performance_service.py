@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -23,6 +24,13 @@ FALLBACK_BENCHMARK_ANNUAL_PCT: dict[str, float] = {
 }
 MIN_SAMPLES_FOR_STD = 2
 EPSILON = 1e-12
+BENCHMARK_CACHE_TTL_SECONDS = 600.0
+_BENCHMARK_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+
+
+def clear_benchmark_cache() -> None:
+    """Clear the in-memory TTL cache for public Yahoo Finance benchmark series."""
+    _BENCHMARK_CACHE.clear()
 
 
 def _annual_pct_to_monthly_rate(annual_pct: float) -> float:
@@ -70,44 +78,67 @@ def _compute_monthly_portfolio_returns(evolution: list[dict[str, Any]]) -> list[
     return results
 
 
+LOOKBACK_MONTHS: dict[str, int] = {"36m": 36, "24m": 24, "12m": 12, "6m": 6}
+
+
 def _filter_by_period(
     monthly_returns: list[dict[str, Any]],
     period: str,
+    date_from: str | None = None,
+    date_to: str | None = None,
 ) -> list[dict[str, Any]]:
     """Slice monthly return entries according to the requested lookback period.
 
     Args:
         monthly_returns: Full chronological monthly return series.
-        period: One of ``"all"``, ``"12m"``, ``"6m"``, or ``"ytd"``.
+        period: One of ``"all"``, ``"36m"``, ``"24m"``, ``"12m"``, ``"6m"``, ``"ytd"``, or
+            ``"custom"``.
+        date_from: Optional inclusive start month/date (``YYYY-MM`` or ``YYYY-MM-DD``).
+        date_to: Optional inclusive end month/date (``YYYY-MM`` or ``YYYY-MM-DD``).
 
     Returns:
         Filtered slice of monthly return entries.
     """
     if not monthly_returns or period == "all":
         return monthly_returns
-    if period == "12m":
-        return monthly_returns[-12:]
-    if period == "6m":
-        return monthly_returns[-6:]
+    if period in LOOKBACK_MONTHS:
+        return monthly_returns[-LOOKBACK_MONTHS[period] :]
     if period == "ytd":
         latest_year = monthly_returns[-1]["month"][:4]
         return [m for m in monthly_returns if m["month"].startswith(latest_year)]
+    if period == "custom":
+        from_ym = (date_from or "").strip()[:7]
+        to_ym = (date_to or "").strip()[:7]
+        return [
+            m
+            for m in monthly_returns
+            if (not from_ym or m["month"] >= from_ym) and (not to_ym or m["month"] <= to_ym)
+        ]
     return monthly_returns
 
 
 async def _fetch_yahoo_monthly_returns(
     client: httpx.AsyncClient,
     symbol: str,
+    *,
+    use_cache: bool = True,
 ) -> dict[str, float]:
     """Fetch monthly percentage returns from Yahoo Finance for a market index.
 
     Args:
         client: Active ``httpx.AsyncClient`` instance.
         symbol: Yahoo Finance index ticker (e.g., ``"^BVSP"``, ``"^GSPC"``).
+        use_cache: Whether to read/write the 10-minute in-memory public benchmark cache.
 
     Returns:
         Mapping of ``"YYYY-MM"`` month keys to monthly decimal return rates.
     """
+    now = time.monotonic()
+    if use_cache:
+        cached = _BENCHMARK_CACHE.get(symbol)
+        if cached is not None and (now - cached[0]) < BENCHMARK_CACHE_TTL_SECONDS:
+            return dict(cached[1])
+
     try:
         resp = await client.get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}",
@@ -138,6 +169,8 @@ async def _fetch_yahoo_monthly_returns(
         prev_c = month_closes[prev_m]
         curr_c = month_closes[curr_m]
         returns[curr_m] = (curr_c / prev_c) - 1.0
+    if use_cache and returns:
+        _BENCHMARK_CACHE[symbol] = (now, dict(returns))
     return returns
 
 
@@ -285,12 +318,17 @@ class PerformanceService:
         self,
         period: str = "all",
         *,
+        date_from: str | None = None,
+        date_to: str | None = None,
         http_client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
         """Compute cumulative benchmark comparison and quantitative risk metrics.
 
         Args:
-            period: Lookback filter (``"all"``, ``"12m"``, ``"ytd"``, or ``"6m"``).
+            period: Lookback filter (``"all"``, ``"36m"``, ``"24m"``, ``"12m"``, ``"ytd"``,
+                ``"6m"``, or ``"custom"``).
+            date_from: Optional start month/date for ``"custom"`` period.
+            date_to: Optional end month/date for ``"custom"`` period.
             http_client: Optional ``httpx.AsyncClient`` for benchmark fetching.
 
         Returns:
@@ -309,7 +347,7 @@ class PerformanceService:
         sp500_fallback = _annual_pct_to_monthly_rate(FALLBACK_BENCHMARK_ANNUAL_PCT["sp500"])
 
         full_monthly = _compute_monthly_portfolio_returns(evolution)
-        filtered = _filter_by_period(full_monthly, period)
+        filtered = _filter_by_period(full_monthly, period, date_from=date_from, date_to=date_to)
 
         live_ibov: dict[str, float] = {}
         live_sp500: dict[str, float] = {}
@@ -324,10 +362,10 @@ class PerformanceService:
                     )
             else:
                 live_ibov = await _fetch_yahoo_monthly_returns(
-                    http_client, YAHOO_BENCHMARK_SYMBOLS["ibov"]
+                    http_client, YAHOO_BENCHMARK_SYMBOLS["ibov"], use_cache=False
                 )
                 live_sp500 = await _fetch_yahoo_monthly_returns(
-                    http_client, YAHOO_BENCHMARK_SYMBOLS["sp500"]
+                    http_client, YAHOO_BENCHMARK_SYMBOLS["sp500"], use_cache=False
                 )
 
         months = [m["month"] for m in filtered]

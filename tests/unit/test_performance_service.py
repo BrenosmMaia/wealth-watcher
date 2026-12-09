@@ -18,6 +18,7 @@ from wealth_watcher.services.performance_service import (
     _compute_risk_metrics,
     _fetch_yahoo_monthly_returns,
     _filter_by_period,
+    clear_benchmark_cache,
 )
 
 
@@ -83,9 +84,15 @@ def test_helper_functions_and_edge_cases() -> None:
     assert monthly[3]["rate"] < 0.0
 
     assert len(_filter_by_period(monthly, "all")) == 4
+    assert len(_filter_by_period(monthly, "36m")) == 4
+    assert len(_filter_by_period(monthly, "24m")) == 4
     assert len(_filter_by_period(monthly, "12m")) == 4
     assert len(_filter_by_period(monthly, "6m")) == 4
     assert [m["month"] for m in _filter_by_period(monthly, "ytd")] == ["2026-01", "2026-02"]
+    assert [
+        m["month"]
+        for m in _filter_by_period(monthly, "custom", date_from="2025-12", date_to="2026-01")
+    ] == ["2025-12", "2026-01"]
     assert len(_filter_by_period(monthly, "unknown")) == 4
     assert _filter_by_period([], "12m") == []
 
@@ -139,12 +146,14 @@ def test_fetch_yahoo_monthly_returns_success_and_failures() -> None:
         httpx.AsyncClient,
         _FakeAsyncClient({"%5EBVSP": _FakeResponse(200, payload)}),
     )
+    clear_benchmark_cache()
     live = run_coro(_fetch_yahoo_monthly_returns(client, "^BVSP"))
     assert live == {"2026-03": pytest.approx(0.10)}
 
     not_found = run_coro(_fetch_yahoo_monthly_returns(client, "^GSPC"))
     assert not_found == {}
 
+    clear_benchmark_cache()
     err_client = cast(httpx.AsyncClient, _FakeAsyncClient(raise_error=True))
     assert run_coro(_fetch_yahoo_monthly_returns(err_client, "^BVSP")) == {}
 
@@ -180,6 +189,7 @@ def test_performance_service_live_fallback_and_controller(
         _FakeAsyncClient({"%5EBVSP": yahoo_ok, "%5EGSPC": _FakeResponse(500, {})}),
     )
 
+    clear_benchmark_cache()
     svc = PerformanceService(portfolio_service=cast(Any, _FakePortfolioService(evolution)))
     report = run_coro(svc.get_performance(period="all", http_client=fake_client))
     assert report["months_count"] == 3
@@ -207,3 +217,14 @@ def test_performance_service_live_fallback_and_controller(
     monkeypatch.setattr(dashboard_controller, "_performance_service", svc)
     ctrl_report = run_coro(dashboard_controller.get_performance(period="ytd"))
     assert ctrl_report["period"] == "ytd"
+
+    # In-memory TTL cache hit & clear_benchmark_cache.
+    clear_benchmark_cache()
+    first = run_coro(_fetch_yahoo_monthly_returns(fake_client, "^BVSP", use_cache=True))
+    assert first
+    error_client = cast(httpx.AsyncClient, _FakeAsyncClient(raise_error=True))
+    cached = run_coro(_fetch_yahoo_monthly_returns(error_client, "^BVSP", use_cache=True))
+    assert cached == first
+    clear_benchmark_cache()
+    after_clear = run_coro(_fetch_yahoo_monthly_returns(error_client, "^BVSP", use_cache=True))
+    assert after_clear == {}
