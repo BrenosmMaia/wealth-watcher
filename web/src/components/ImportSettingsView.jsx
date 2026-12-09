@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { formatBRL, formatDateTimeBR } from '../utils/format';
 import AdaptiveAssetForm from './AdaptiveAssetForm';
+import AdminInvitesCard from './AdminInvitesCard';
 
 const WW_EXAMPLE_COLUMNS = [
   { name: 'Data', required: true },
@@ -342,6 +343,7 @@ export default function ImportSettingsView({
   onSyncQuotes,
   syncingQuotes,
   lastSyncResult,
+  isAdmin = false,
   notify,
 }) {
   const fileRef = useRef(null);
@@ -679,6 +681,9 @@ export default function ImportSettingsView({
 
       {/* Visual Spreadsheet Example */}
       <SpreadsheetExampleCard template={template} notify={notify} />
+
+      {/* Admin Invite Codes Management */}
+      {isAdmin && <AdminInvitesCard notify={notify} />}
 
       {/* Compact, low-profile market sync footer bar */}
       <div

@@ -1,33 +1,15 @@
 const API_BASE = '/api';
-const API_TOKEN_STORAGE_KEY = 'ww_api_token';
-
-export function getStoredApiToken() {
-  return sessionStorage.getItem(API_TOKEN_STORAGE_KEY) || '';
-}
-
-export function setStoredApiToken(token) {
-  const cleaned = String(token || '').trim();
-  if (cleaned) {
-    sessionStorage.setItem(API_TOKEN_STORAGE_KEY, cleaned);
-  } else {
-    sessionStorage.removeItem(API_TOKEN_STORAGE_KEY);
-  }
-}
 
 function buildHeaders(extraHeaders = {}) {
-  const headers = {
+  return {
     'X-Requested-With': 'WealthWatcher',
     ...extraHeaders,
   };
-  const token = getStoredApiToken();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
 }
 
 async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'same-origin',
     ...options,
     headers: buildHeaders(options.headers),
   });
@@ -56,6 +38,59 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  getAuthMe: () => request('/auth/me'),
+
+  loginGuest: () => request('/auth/guest', { method: 'POST' }),
+
+  loginEmail: (email, password) =>
+    request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    }),
+
+  registerEmail: ({ email, password, name, invite_code }) =>
+    request('/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, name, invite_code }),
+    }),
+
+  logout: () => request('/auth/logout', { method: 'POST' }),
+
+  googleComplete: ({ pin, invite_code }) =>
+    request('/auth/google/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin, invite_code }),
+    }),
+
+  googleUnlock: (pin) =>
+    request('/auth/google/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    }),
+
+  googleResetVault: (newPin) =>
+    request('/auth/google/reset-vault', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ new_pin: newPin }),
+    }),
+
+  listInvites: () => request('/auth/invites'),
+
+  createInvite: ({ max_uses = 1, note = '' }) =>
+    request('/auth/invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max_uses, note }),
+    }),
+
+  revokeInvite: (code) =>
+    request(`/auth/invites/${encodeURIComponent(code)}`, { method: 'DELETE' }),
+
   getDashboard: () => request('/dashboard'),
 
   getPositions: (params = {}) => {
@@ -136,6 +171,7 @@ export const api = {
 
   exportTransactionsCsv: async () => {
     const res = await fetch(`${API_BASE}/transactions/export`, {
+      credentials: 'same-origin',
       headers: buildHeaders(),
     });
     if (!res.ok) {
