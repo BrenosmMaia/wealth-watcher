@@ -345,11 +345,7 @@ export default function LoginView({
                 type="button"
                 className="btn"
                 disabled={!googleEnabled || busy}
-                title={
-                  googleEnabled
-                    ? 'Entrar com sua conta Google'
-                    : 'Login com Google não configurado neste servidor'
-                }
+                title={googleEnabled ? 'Entrar com sua conta Google' : 'Login com Google em breve'}
                 onClick={() => {
                   window.location.href = '/api/auth/google/start';
                 }}
@@ -357,7 +353,7 @@ export default function LoginView({
                 <span>Entrar com Google</span>
                 {!googleEnabled && (
                   <span className="text-muted" style={{ fontSize: 11, marginLeft: 6 }}>
-                    (indisponível)
+                    (em breve)
                   </span>
                 )}
               </button>
