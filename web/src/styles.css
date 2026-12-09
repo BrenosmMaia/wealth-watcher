@@ -276,14 +276,14 @@ textarea {
   white-space: nowrap;
 }
 
-.btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--accent);
-}
-
 .btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--accent);
 }
 
 .btn-primary {
@@ -975,17 +975,6 @@ tbody tr.group-child-row td:first-child {
   margin-top: 8px;
 }
 
-.alloc-item {
-  cursor: pointer;
-  padding: 5px 6px;
-  border-radius: 10px;
-  transition: background 0.14s ease;
-}
-
-.alloc-item:hover {
-  background: var(--bg-card-hover);
-}
-
 .alloc-item-top {
   display: flex;
   justify-content: space-between;
@@ -1091,6 +1080,23 @@ tbody td.num {
   .grid-2-1 {
     grid-template-columns: 1fr;
   }
+}
+
+.overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: default;
+  z-index: 0;
+}
+
+.drawer,
+.modal {
+  position: relative;
+  z-index: 1;
 }
 
 /* Auth & Guest Mode */

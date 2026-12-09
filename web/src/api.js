@@ -211,8 +211,6 @@ export const api = {
     });
   },
 
-  resetDefaultSpreadsheet: () => request('/import/reset-default', { method: 'POST' }),
-
   getRebalance: (newDeposit = 0) =>
     request(`/rebalance?new_deposit=${encodeURIComponent(newDeposit)}`),
 

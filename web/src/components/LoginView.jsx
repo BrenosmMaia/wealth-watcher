@@ -10,6 +10,32 @@ import {
 import { useState } from 'react';
 import { api } from '../api';
 
+function getGooglePendingCopy(isSetup, confirmReset, busy) {
+  const title = isSetup ? 'Finalizar cadastro com Google' : 'Desbloquear cofre criptografado';
+  let pinLabel = 'Digite seu PIN / Frase-Cofre';
+  if (isSetup) pinLabel = 'Crie seu PIN / Frase-Cofre (mín. 6 caracteres)';
+  else if (confirmReset) pinLabel = 'Novo PIN / Frase-Cofre (mín. 6 caracteres)';
+
+  let submitLabel = 'Desbloquear e Entrar';
+  if (busy) submitLabel = 'Processando...';
+  else if (isSetup) submitLabel = 'Criar Cofre e Entrar';
+  else if (confirmReset) submitLabel = 'Apagar Cofre Antigo e Recomeçar';
+
+  const noticeText = confirmReset
+    ? 'Atenção: resetar o cofre apaga permanentemente todos os lançamentos criptografados anteriores desta conta.'
+    : 'Sua carteira é criptografada com AES-256-GCM usando este PIN. Nem o administrador consegue ler seus dados; se esquecer, só é possível resetar o cofre.';
+
+  return {
+    title,
+    pinLabel,
+    submitLabel,
+    noticeText,
+    minPinLength: isSetup || confirmReset ? 6 : 1,
+    pinAutoComplete: isSetup || confirmReset ? 'new-password' : 'current-password',
+    submitClass: confirmReset ? 'btn btn-danger' : 'btn btn-primary',
+  };
+}
+
 export default function LoginView({
   initialMode = 'login',
   googleEnabled = false,
@@ -88,6 +114,8 @@ export default function LoginView({
 
   const renderGooglePending = () => {
     const isSetup = pendingGoogle.mode === 'setup';
+    const copy = getGooglePendingCopy(isSetup, confirmReset, busy);
+
     return (
       <form
         onSubmit={isSetup ? handleGoogleSetup : handleGoogleUnlock}
@@ -102,9 +130,7 @@ export default function LoginView({
             fontSize: 13,
           }}
         >
-          <div style={{ fontWeight: 700 }}>
-            {isSetup ? 'Finalizar cadastro com Google' : 'Desbloquear cofre criptografado'}
-          </div>
+          <div style={{ fontWeight: 700 }}>{copy.title}</div>
           <div className="text-muted" style={{ marginTop: 4 }}>
             Conta Google: <strong>{pendingGoogle.email}</strong>
           </div>
@@ -126,20 +152,14 @@ export default function LoginView({
         )}
 
         <div className="form-field">
-          <label htmlFor="google-vault-pin">
-            {isSetup
-              ? 'Crie seu PIN / Frase-Cofre (mín. 6 caracteres)'
-              : confirmReset
-                ? 'Novo PIN / Frase-Cofre (mín. 6 caracteres)'
-                : 'Digite seu PIN / Frase-Cofre'}
-          </label>
+          <label htmlFor="google-vault-pin">{copy.pinLabel}</label>
           <input
             id="google-vault-pin"
             type="password"
             className="input"
             required
-            minLength={isSetup || confirmReset ? 6 : 1}
-            autoComplete={isSetup || confirmReset ? 'new-password' : 'current-password'}
+            minLength={copy.minPinLength}
+            autoComplete={copy.pinAutoComplete}
             placeholder="Sua chave secreta do cofre"
             value={pin}
             onChange={(e) => setPin(e.target.value)}
@@ -148,11 +168,7 @@ export default function LoginView({
 
         <div className="zk-notice">
           <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span>
-            {confirmReset
-              ? 'Atenção: resetar o cofre apaga permanentemente todos os lançamentos criptografados anteriores desta conta.'
-              : 'Sua carteira é criptografada com AES-256-GCM usando este PIN. Nem o administrador consegue ler seus dados; se esquecer, só é possível resetar o cofre.'}
-          </span>
+          <span>{copy.noticeText}</span>
         </div>
 
         {error && (
@@ -162,19 +178,9 @@ export default function LoginView({
           </div>
         )}
 
-        <button
-          type="submit"
-          className={`btn ${confirmReset ? 'btn-danger' : 'btn-primary'}`}
-          disabled={busy}
-        >
+        <button type="submit" className={copy.submitClass} disabled={busy}>
           <KeyRound size={15} />
-          {busy
-            ? 'Processando...'
-            : isSetup
-              ? 'Criar Cofre e Entrar'
-              : confirmReset
-                ? 'Apagar Cofre Antigo e Recomeçar'
-                : 'Desbloquear e Entrar'}
+          {copy.submitLabel}
         </button>
 
         {!isSetup && (

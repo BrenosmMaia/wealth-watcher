@@ -354,8 +354,17 @@ export default function DashboardView({
           <div className="alloc-list">
             {allocation_by_category.map((cat) => (
               <div key={cat.name} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div
+                <button
+                  type="button"
                   className="alloc-item"
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    border: 'none',
+                    background: 'transparent',
+                    font: 'inherit',
+                    color: 'inherit',
+                  }}
                   onClick={() => onFilterByClass({ category: cat.name, subcategory: 'all' })}
                 >
                   <div className="alloc-item-top">
@@ -373,7 +382,7 @@ export default function DashboardView({
                       style={{ width: `${Math.min(100, cat.pct)}%`, background: cat.color }}
                     />
                   </div>
-                </div>
+                </button>
                 {cat.subcategories?.length > 0 && (
                   <div
                     style={{
