@@ -1,99 +1,70 @@
 # Wealth Watcher
 
-Full-stack Brazilian investment portfolio tracker built with a **Python API (FastAPI + SQLite)** following a **Traditional 3-Tier Layered Monolith (MVC)** architecture and a **JavaScript web interface (React + Vite + Recharts)**, pre-configured to import **Kinvo (.xlsx)** statements.
+**Wealth Watcher** is a full-stack Brazilian investment portfolio tracker designed around **financial accuracy** and **Zero-Knowledge privacy** — built so you can track multi-asset portfolios, benchmark returns against CDI/IPCA/IBOVESPA/S&P 500, and safely share an instance with friends without even the database administrator being able to read anyone's holdings.
 
-> **Language convention**: All source code, identifiers, tests, and developer docs are in **English**; user-facing UI labels and API error messages are in **Brazilian Portuguese (`pt-BR`)**.
+---
 
-## Features
+## Key Features
 
-- **Dashboard**: Total equity, cost basis, unrealized P&L, realized P&L, dividends, monthly wealth evolution, monthly deposits vs. withdrawals, hierarchical allocation by category/subcategory, and custody by institution.
-- **Performance (Rentabilidade)**: Time-weighted monthly returns (Modified Dietz) compared against **CDI**, **IPCA**, **IBOVESPA (`^BVSP`)**, and **S&P 500 (`^GSPC`)**, with annualized CAGR, % of CDI, real return, annualized volatility, Sharpe ratio, Sortino ratio, max drawdown, beta vs. IBOVESPA, and a monthly returns table.
-- **Portfolio Positions**: Search, cascading **Category › Subcategory** and institution filters, sorting, closed positions toggle, inline manual price overrides, and **Asset Detail Drawer** (average-price progression and full transaction history).
-- **Financial Engine**:
-  - Automatic per-lot (FIFO) accrual for post-fixed (% of CDI) and pre-fixed (% p.a.) fixed income.
-  - Estimated valuation curves for Brazilian Treasury bonds (`Tesouro Prefixado LTN`, `Tesouro IPCA+`, `Tesouro Selic`).
-  - Native handling of stock/BDR splits (e.g., `BSOX39` 1-to-3), redemptions with weighted average cost realized P&L, and dividends.
-  - Hierarchical asset classification (`Renda Fixa › Prefixada / Pós-Fixada / Inflação (IPCA+)`, `Renda Variável › Criptomoedas / BDR / Ações / Fundos de Ações / FIIs`, `Fundos › Multimercado`, `Moedas`).
-  - Online market quote sync (CoinGecko, Yahoo Finance B3, AwesomeAPI USD/BRL, BCB Selic/CDI).
-- **Transactions Ledger**: Full CRUD, filters by date/class/operation/institution, and CSV export.
-- **Rebalancing & Smart Deposit Simulator**: Target percentages per asset class with a deposit-only allocation simulator.
-- **Kinvo Import & UX**: Drag-and-drop `.xlsx` upload with deduplication (merge or replace), Privacy Mode, and Dark/Light themes.
+- **Brazilian Multi-Asset Engine**: Tracks Ações, FIIs, BDRs, ETFs, Crypto, Fixed Income (`% CDI`, `% a.a.`), Tesouro Direto (`LTN`, `IPCA+`, `Selic`), Funds, and Currencies with `Preço Médio`, FIFO fixed-income lots, splits, redemptions, and dividends.
+- **Performance & Benchmarks (Rentabilidade)**: Modified-Dietz returns vs. **CDI**, **IPCA**, **IBOVESPA**, and **S&P 500** with 10-month and annual bar charts, clickable benchmark toggles, CAGR, Sharpe, Sortino, volatility, max drawdown, and beta.
+- **Interactive Portfolio View (Minha Carteira)**: Collapsible grouping by Subcategory/Category, drill-down **Composition Treemap** (asset-class & P&L heatmap modes), asset detail drawer, and inline renaming for free-form assets.
+- **Spreadsheet Import & Ledger**: Native `.xlsx`/`.csv` template with atomic row/column validation, visual example, and AI-prompt format copy, plus Kinvo `.xlsx` import, full transaction CRUD, and sanitized CSV export.
+- **Rebalancing & Automatic Quotes**: Target-allocation deposit simulator and live quote/index sync from Yahoo Finance, CoinGecko, AwesomeAPI (`USD/BRL`), and Banco Central (`BCB SGS` CDI & 12-month IPCA).
+- **Guest Mode, Multi-User Auth & Invites**: Instant in-memory Guest Sandbox with a demo portfolio, Email/Password (`Argon2id`) and Google OAuth 2.0 login, and invite-only registration using unambiguous `XXX-XXX` codes.
 
-## Repository Structure & 3-Tier Architecture
+---
 
-The backend uses Python's `src/` layout with strict top-down dependencies (**`Controllers → Services → Repositories → Models / Core`**) enforced by `import-linter`:
+## Zero-Knowledge Privacy Model
+
+Portfolio records (`transactions`, `price_overrides`, `allocation_targets`) are **never stored in plaintext in PostgreSQL**:
+
+```mermaid
+flowchart LR
+    PW["Password / Vault PIN"] -->|Argon2id + salt| KEK["256-bit KEK"]
+    KEK -->|AES-256-GCM wrap/unwrap| DEK["Random 256-bit DEK"]
+    DEK -->|"AES-256-GCM (AAD: user:<id>)"| PG[("PostgreSQL 16 (Opaque Ciphertext)")]
+    DEK -->|HMAC-SHA256| IDX["Per-User Blind Indexes"]
+    DEK -.->|"Sealed HttpOnly Cookie (7d)"| BR["User Browser Session"]
+```
+
+- Each account gets a random 256-bit `DEK` wrapped by an **Argon2id** `KEK` derived from the user's password or Google vault PIN.
+- PostgreSQL only stores wrapped keys, `AES-256-GCM` ciphertext blobs bound to `user:<id>` via AAD, and per-user `HMAC-SHA256` blind indexes.
+- Active sessions keep the `DEK` inside a sealed `HttpOnly; SameSite=Lax` cookie — never persisted in plaintext on disk or in the database.
+- Non-sensitive macro benchmarks (`CDI`, `IPCA`, `USD/BRL`) live in a shared `global_settings` table to avoid redundant upstream API calls.
+
+---
+
+## Architecture & Tech Stack
+
+The backend is a **Traditional 3-Tier Layered Monolith** with strict top-down dependency rules enforced automatically in CI by **`import-linter`**:
 
 ```text
-wealth_watcher/
-├── src/wealth_watcher/
-│   ├── main.py                # FastAPI app factory, lifespan auto-seeding, SPA static serving
-│   ├── controllers/           # Presentation / HTTP layer (thin APIRouters)
-│   ├── services/              # Business logic layer (portfolio, performance, Kinvo, market quotes)
-│   ├── repositories/          # Data access layer (isolated SQLite persistence)
-│   ├── models/                # Domain dataclasses/exceptions and Pydantic DTO schemas
-│   └── core/                  # Configuration constants and SQLite connection lifecycle
-├── tests/                     # Test pyramid (unit/, integration/, e2e/) — 100% coverage
-├── web/                       # React + Vite + Recharts frontend + Biome linter/formatter
-├── Dockerfile                 # Multi-stage build (Node + Python/uv)
-├── docker-compose.yml         # Containerized run with persistent SQLite volume
-├── Makefile                   # Unified local, quality, test, and Docker entrypoints
-└── pyproject.toml             # uv dependencies, Ruff, ty, pytest-cov, and import-linter config
+Controllers (FastAPI) ──► Services (Financial Engine & Auth) ──► Repositories (Encrypted PG / Guest Sandbox) ──► Models & Core
 ```
 
-## Quick Start (Local)
+| Layer | Technology |
+|---|---|
+| **Backend API** | Python 3.12+, FastAPI, Uvicorn, `httpx`, `openpyxl`, `uv` |
+| **Database & Migrations** | PostgreSQL 16, SQLAlchemy 2.0 Core, `psycopg` v3, Alembic |
+| **Security & Crypto** | `cryptography` (`AES-256-GCM`), `argon2-cffi` (`Argon2id`), Fetch-Metadata CSRF, CSP, `TrustedHostMiddleware`, in-memory auth rate limiting |
+| **Frontend SPA** | React 18, Vite 6, Recharts, Lucide Icons, Biome 2.6 (plain ES Modules JS, light theme default + dark mode, Privacy Mode) |
+| **Quality & Security CI** | Ruff, `ty`, `import-linter`, `pytest` (**100% line coverage** against live Postgres 16), Biome, Semgrep CE, Trivy, OWASP ZAP, Schemathesis, Gitleaks, zizmor |
+| **Packaging** | Multi-stage `Dockerfile` (unprivileged non-root runtime, read-only rootfs) + `docker-compose.yml` |
+
+---
+
+## Quick Preview (Docker)
+
+**Prerequisites:**
+- Docker Engine 24+ (or Docker Desktop)
+- Docker Compose v2 (`docker compose`)
 
 ```bash
-make install
-make build
-make run
+cp .env.example .env
+docker compose up -d --build
 ```
 
-Open: **http://localhost:8000**
+Open **http://localhost:8000** and click **"Entrar como convidado"** to explore the demo portfolio immediately.
 
-> On first launch, `kinvo--extrato-carteira*.xlsx` in the repository root is automatically imported into the local SQLite database (`data/wealth_watcher.db`).
-
-### Development Mode (Frontend Hot Reload)
-
-In two terminals:
-
-```bash
-# Terminal 1 (Python API)
-make run
-
-# Terminal 2 (Vite Dev Server with /api proxy)
-make dev-web
-```
-
-Open **http://localhost:5173**.
-
-## Running with Docker
-
-```bash
-make docker-up
-```
-
-Open **http://localhost:8000**. SQLite data is persisted in the `wealth_watcher_data` Docker volume.
-
-The container runs as the unprivileged `app` user (UID/GID `10001`). If you created the
-`wealth_watcher_data` volume with an older root-based image, fix its ownership once:
-
-```bash
-docker compose run --rm --user root wealth-watcher chown -R 10001:10001 /app/data
-```
-
-- Stream logs: `make docker-logs`
-- Stop container: `make docker-down`
-
-## Quality, Architecture & Tests
-
-```bash
-make format            # Ruff (Python) + Biome (JS/JSX/CSS)
-make lint              # Ruff + import-linter + Biome
-make arch              # Validate 3-tier architecture contracts (import-linter)
-make typecheck         # Static type checking with ty 1.2.0
-make test-unit         # Unit tests only (enforces 100% line coverage)
-make test-integration  # Integration tests (real SQLite + real Kinvo xlsx)
-make test-e2e          # End-to-end ASGI tests
-make ci                # Every CI quality gate locally (same steps as .github/workflows/ci.yml)
-make security          # Local SAST (Semgrep CE) + GitHub Actions audit (zizmor)
-```
+For local development setup, database commands, testing pyramid, and engineering guidelines, see [AGENTS.md](AGENTS.md) and [.env.example](.env.example).

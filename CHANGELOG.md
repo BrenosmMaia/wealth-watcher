@@ -9,20 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Login e contas multiusuário**: tela de entrada com **Entrar com e-mail**, **Criar conta**, **Entrar com Google** (OAuth 2.0) e **Entrar como convidado**.
-- **Cofre Zero-Knowledge no PostgreSQL**: dados de carteira cifrados por usuário com `AES-256-GCM` + `Argon2id` (chave nunca salva em claro no banco), usando sessões em cookie `HttpOnly` selado.
-- **Modo Convidado**: sandbox em memória com carteira fictícia (sem gravação no banco) e banner para criação de conta.
-- **Convites `XXX-XXX`**: cadastro controlado por códigos sem caracteres ambíguos, com painel admin em **Importar & Ajustes** e comando `make invite-new`.
-- **Migrações com Alembic**: adicionados `alembic.ini`, revisões `0001_initial_schema` e `0002_auth_and_encrypted_vault`, e targets `make db-up`, `make db-down` e `make db-upgrade`.
+- **Multi-user Auth & Login Screen**: Added **Entrar com e-mail**, **Criar conta**, **Entrar com Google** (OAuth 2.0 with `email_verified` and strict `sub` binding), and **Entrar como convidado**.
+- **Zero-Knowledge Encrypted PostgreSQL Vault**: User portfolios (`transactions`, `price_overrides`, `allocation_targets`) are encrypted with per-user `AES-256-GCM` keys wrapped via `Argon2id` (never stored in plaintext in PostgreSQL), with `HMAC-SHA256` blind indexes and sealed `HttpOnly` session cookies.
+- **Guest Mode Sandbox**: Ephemeral in-memory sandbox pre-loaded with a demo Brazilian portfolio (zero database writes) and a top banner to create an account.
+- **Invite-Only Registration (`XXX-XXX`)**: Unambiguous 6-character invite codes managed via the admin panel in **Importar & Ajustes** or `make invite-new`.
+- **Alembic Migrations & Operational Polish**: Added `alembic.ini`, revisions `0001_initial_schema` and `0002_auth_and_encrypted_vault`, `make db-up`/`db-down`/`db-upgrade`, in-memory auth rate limiting (`429`), real PostgreSQL `/api/health` readiness check (`503` on failure), React `ErrorBoundary`, and `.env.example`.
 
 ### Changed
 
-- **Migração para PostgreSQL 16**: substituição completa do SQLite por PostgreSQL 16 (SQLAlchemy 2.0 Core + `psycopg` v3) em desenvolvimento local, Docker Compose e CI.
-- **Tema claro como padrão** na interface web.
+- **PostgreSQL 16 Everywhere**: Migrated completely from SQLite to PostgreSQL 16 (SQLAlchemy 2.0 Core + `psycopg` v3) across local dev, Docker Compose, and CI.
+- **Code Quality & UX**: Set light theme as default, extracted pure valuation helpers into `portfolio_math.py`, resolved all Biome lint/a11y warnings (`0 errors, 0 warnings`), and updated `README.md` and `AGENTS.md`.
 
 ### Removed
 
-- Removidos o antigo `WEALTH_WATCHER_API_TOKEN` e o auto-seed de planilha Kinvo no startup.
+- Removed legacy `WEALTH_WATCHER_API_TOKEN` bearer auth, startup Kinvo auto-seeding, and `POST /api/import/reset-default`.
 
 ## [0.2.0] - 2026-12-08
 
