@@ -4,6 +4,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -19,10 +20,217 @@ import {
 } from '../utils/format';
 
 const NON_RENAMABLE_TYPES = new Set(['Ação', 'FII', 'BDR', 'ETF', 'Criptomoeda']);
+const HISTORY_SOURCE_LABELS = {
+  market: 'Mercado (diário)',
+  curve: 'Curva (diário)',
+  ledger: 'Extrato (diário)',
+};
+
+function ReturnTooltip({ active, payload, label, hideValues }) {
+  if (!active || !payload?.length) return null;
+  const pt = payload[0]?.payload;
+  if (!pt) return null;
+  return (
+    <div
+      style={{
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border-strong)',
+        borderRadius: 8,
+        padding: '8px 10px',
+        fontSize: 12,
+      }}
+    >
+      <div className="mono" style={{ fontWeight: 600, marginBottom: 4 }}>
+        {formatDateBR(label)}
+      </div>
+      <div>
+        Rentabilidade:{' '}
+        <strong className={`mono ${pt.return_pct >= 0 ? 'text-pos' : 'text-neg'}`}>
+          {formatPct(pt.return_pct, true)}
+        </strong>
+      </div>
+      <div className="text-muted">
+        Saldo: <span className="mono">{formatBRL(pt.equity, hideValues)}</span>
+      </div>
+      <div className="text-muted">
+        Custo: <span className="mono">{formatBRL(pt.invested, hideValues)}</span>
+      </div>
+    </div>
+  );
+}
+
+function AssetHistoryChart({ returnHistory, loadingHistory, chartMode, onChangeMode, hideValues }) {
+  const points = returnHistory?.points || [];
+  const lastReturn = points.length ? points[points.length - 1].return_pct : 0;
+  const strokeColor = lastReturn >= 0 ? '#10b981' : '#f43f5e';
+  const sourceLabel = HISTORY_SOURCE_LABELS[returnHistory?.source] || '';
+
+  return (
+    <div
+      style={{
+        background: 'var(--bg-surface-elevated)',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: 12,
+        padding: 14,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 8,
+          marginBottom: 10,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>
+            {chartMode === 'return' ? 'Rentabilidade Diária (%)' : 'Valor Aplicado vs. Saldo (R$)'}
+          </div>
+          {sourceLabel && (
+            <div className="text-muted" style={{ fontSize: 11 }}>
+              Fonte: {sourceLabel}
+            </div>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${chartMode === 'return' ? 'btn-primary' : ''}`}
+            onClick={() => onChangeMode('return')}
+          >
+            Rentabilidade
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${chartMode === 'equity' ? 'btn-primary' : ''}`}
+            onClick={() => onChangeMode('equity')}
+          >
+            Aplicado vs. Saldo
+          </button>
+        </div>
+      </div>
+
+      {loadingHistory && points.length === 0 ? (
+        <div
+          style={{
+            height: 180,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: 'var(--text-muted)',
+            fontSize: 12.5,
+          }}
+        >
+          Calculando histórico diário...
+        </div>
+      ) : points.length === 0 ? (
+        <div
+          style={{
+            height: 120,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: 'var(--text-muted)',
+            fontSize: 12.5,
+          }}
+        >
+          Histórico indisponível para este ativo.
+        </div>
+      ) : chartMode === 'return' ? (
+        <div style={{ width: '100%', height: 180 }}>
+          <ResponsiveContainer>
+            <LineChart data={points}>
+              <CartesianGrid
+                strokeDasharray="3 3"
+                stroke="rgba(148,163,184,0.12)"
+                vertical={false}
+              />
+              <XAxis
+                dataKey="date"
+                tickFormatter={(d) => formatDateBR(d).slice(0, 5)}
+                tick={{ fill: 'var(--text-secondary)', fontSize: 10 }}
+                axisLine={false}
+                tickLine={false}
+                minTickGap={28}
+              />
+              <YAxis
+                tickFormatter={(v) => `${Number(v).toFixed(0)}%`}
+                tick={{ fill: 'var(--text-secondary)', fontSize: 10 }}
+                axisLine={false}
+                tickLine={false}
+                width={46}
+              />
+              <ReferenceLine y={0} stroke="var(--border-strong)" strokeDasharray="3 3" />
+              <Tooltip content={<ReturnTooltip hideValues={hideValues} />} />
+              <Line
+                type="monotone"
+                dataKey="return_pct"
+                name="Rentabilidade"
+                stroke={strokeColor}
+                strokeWidth={2.2}
+                dot={false}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      ) : (
+        <div style={{ width: '100%', height: 180 }}>
+          <ResponsiveContainer>
+            <LineChart data={points}>
+              <CartesianGrid
+                strokeDasharray="3 3"
+                stroke="rgba(148,163,184,0.12)"
+                vertical={false}
+              />
+              <XAxis
+                dataKey="date"
+                tickFormatter={(d) => formatDateBR(d).slice(0, 5)}
+                tick={{ fill: 'var(--text-secondary)', fontSize: 10 }}
+                axisLine={false}
+                tickLine={false}
+                minTickGap={28}
+              />
+              <YAxis
+                tickFormatter={(v) => formatBRL(v, hideValues)}
+                tick={{ fill: 'var(--text-secondary)', fontSize: 10 }}
+                axisLine={false}
+                tickLine={false}
+                width={74}
+              />
+              <Tooltip content={<ReturnTooltip hideValues={hideValues} />} />
+              <Line
+                type="monotone"
+                dataKey="equity"
+                name="Saldo"
+                stroke="#10b981"
+                strokeWidth={2.2}
+                dot={false}
+              />
+              <Line
+                type="monotone"
+                dataKey="invested"
+                name="Valor Aplicado"
+                stroke="#6366f1"
+                strokeWidth={1.8}
+                strokeDasharray="5 4"
+                dot={false}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function AssetDetailDrawer({ product, hideValues, onClose, onRenamed, notify }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [returnHistory, setReturnHistory] = useState(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [chartMode, setChartMode] = useState('return');
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -30,6 +238,8 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRena
   const loadDetail = useCallback(async () => {
     if (!product) return;
     setLoading(true);
+    setReturnHistory(null);
+    setChartMode('return');
     try {
       const res = await api.getPositionDetail(product);
       setDetail(res);
@@ -41,12 +251,26 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRena
     }
   }, [product, notify, onClose]);
 
+  const loadReturnHistory = useCallback(async () => {
+    if (!product) return;
+    setLoadingHistory(true);
+    try {
+      const res = await api.getAssetReturnHistory(product);
+      setReturnHistory(res);
+    } catch {
+      setReturnHistory(null);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [product]);
+
   useEffect(() => {
     if (product) {
       setEditingName(false);
       loadDetail();
+      loadReturnHistory();
     }
-  }, [product, loadDetail]);
+  }, [product, loadDetail, loadReturnHistory]);
 
   if (!product) return null;
 
@@ -201,16 +425,31 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRena
               </div>
 
               <div className="kpi-card" style={{ padding: 14 }}>
-                <div className="kpi-top">Lucro Não Realizado</div>
-                <div
-                  className={`mono ${pos.unrealized_pnl >= 0 ? 'text-pos' : 'text-neg'}`}
-                  style={{ fontSize: 20, fontWeight: 800 }}
-                >
-                  {formatBRL(pos.unrealized_pnl, hideValues)}
+                <div className="kpi-top">Valor Aplicado</div>
+                <div className="mono" style={{ fontSize: 20, fontWeight: 800 }}>
+                  {formatBRL(pos.cost_basis, hideValues)}
                 </div>
                 <div className="text-muted" style={{ fontSize: 11.5 }}>
-                  {formatPct(pos.unrealized_pnl_pct, true)} · Custo{' '}
-                  {formatBRL(pos.cost_basis, hideValues)}
+                  Custo total da posição
+                </div>
+              </div>
+
+              <div className="kpi-card" style={{ padding: 14, gridColumn: '1 / -1' }}>
+                <div className="kpi-top">Lucro Não Realizado</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+                  <div
+                    className={`mono ${pos.unrealized_pnl >= 0 ? 'text-pos' : 'text-neg'}`}
+                    style={{ fontSize: 22, fontWeight: 800 }}
+                  >
+                    {formatPct(pos.unrealized_pnl_pct, true)}
+                  </div>
+                  <div
+                    className={`mono ${pos.unrealized_pnl >= 0 ? 'text-pos' : 'text-neg'}`}
+                    style={{ fontSize: 14, fontWeight: 600 }}
+                  >
+                    {pos.unrealized_pnl >= 0 ? '+' : ''}
+                    {formatBRL(pos.unrealized_pnl, hideValues)}
+                  </div>
                 </div>
               </div>
 
@@ -235,70 +474,13 @@ export default function AssetDetailDrawer({ product, hideValues, onClose, onRena
               </div>
             </div>
 
-            {detail.avg_history?.length >= 2 && (
-              <div
-                style={{
-                  background: 'var(--bg-surface-elevated)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 12,
-                  padding: 14,
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
-                  Evolução do Preço Médio vs. Preço de Operação
-                </div>
-                <div style={{ width: '100%', height: 175 }}>
-                  <ResponsiveContainer>
-                    <LineChart data={detail.avg_history}>
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        stroke="rgba(148,163,184,0.12)"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="date"
-                        tickFormatter={(d) => formatDateBR(d).slice(0, 5)}
-                        tick={{ fill: '#94a3b8', fontSize: 10 }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fill: '#94a3b8', fontSize: 10 }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={58}
-                      />
-                      <Tooltip
-                        formatter={(v) => formatBRL(v, hideValues)}
-                        labelFormatter={(d) => formatDateBR(d)}
-                        contentStyle={{
-                          background: 'var(--bg-surface)',
-                          border: '1px solid var(--border-strong)',
-                          borderRadius: 8,
-                          fontSize: 12,
-                        }}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="avg_price"
-                        name="Preço Médio"
-                        stroke="#6366f1"
-                        strokeWidth={2.2}
-                        dot={false}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="tx_price"
-                        name="Preço Operação"
-                        stroke="#10b981"
-                        strokeWidth={1.6}
-                        dot={{ r: 3 }}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            )}
+            <AssetHistoryChart
+              returnHistory={returnHistory}
+              loadingHistory={loadingHistory}
+              chartMode={chartMode}
+              onChangeMode={setChartMode}
+              hideValues={hideValues}
+            />
 
             <div>
               <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 10 }}>
