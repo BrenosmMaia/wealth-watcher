@@ -6,7 +6,7 @@ Guidance for AI coding agents working in the **Wealth Watcher** repository.
 
 **Wealth Watcher** is a full-stack Brazilian investment portfolio tracker built around Kinvo `.xlsx` statement imports:
 
-- **Backend**: Python 3.12+, FastAPI, SQLite, `openpyxl`, `httpx`, managed with **`uv`** (`src/` layout).
+- **Backend**: Python 3.12+, FastAPI, PostgreSQL 16 (SQLAlchemy 2.0 Core + `psycopg` v3 + Alembic), `openpyxl`, `httpx`, managed with **`uv`** (`src/` layout).
 - **Frontend**: JavaScript (ES modules + React 18 + Vite 6 + Recharts + Lucide, **no TypeScript**), built into `web/dist` and served by FastAPI in production.
 - **Language convention**: Code, identifiers, docstrings, and tests are written in **English**; user-facing UI labels and API error messages are in **Brazilian Portuguese (`pt-BR`)**.
 
@@ -46,7 +46,7 @@ All four contracts in `[tool.importlinter]` inside `pyproject.toml` **must stay 
 
 1. **Strict layer order**: `wealth_watcher.controllers` → `wealth_watcher.services` → `wealth_watcher.repositories` → `wealth_watcher.models` → `wealth_watcher.core`. No upward imports.
 2. **No controller bypass**: `controllers` must never directly import `repositories` or `core.database`.
-3. **No raw SQL in services**: `services` must never directly import `sqlite3` or `core.database`.
+3. **No raw SQL in services**: `services` must never directly import `sqlalchemy`, `psycopg`, `sqlite3`, or `core.database`.
 4. **Framework-agnostic domain**: `services` and `repositories` must never import `fastapi` or `starlette` (even transitively). Raise `ResourceNotFoundError` / `ValidationError` from `wealth_watcher.models.domain` in services and translate them to `HTTPException` in controllers.
 
 ## Financial Engine Invariants (Do Not Break)
@@ -56,7 +56,7 @@ All four contracts in `[tool.importlinter]` inside `pyproject.toml` **must stay 
 - **Splits (`Desdobramento X para Y`)**: Multiply quantity by `Y / X`, divide `last_tx_price` and lot `unit_cost` by `Y / X`, and preserve total `cost_basis` so fallback prices never falsely multiply equity.
 - **Price override precedence**: `MarketService.sync_market_prices()` must **never** overwrite an existing `price_overrides` row with `source == "manual"`.
 - **Institution normalization**: Always pass institution inputs through `normalize_institution()` (`INSTITUTION_MAP` in `core/config.py`).
-- **Database path**: Always resolve via `get_db_path()` (`WEALTH_WATCHER_DB_PATH` env var overrides default `data/wealth_watcher.db`), never hardcode paths.
+- **Database URL**: Always resolve via `get_database_url()` (`DATABASE_URL` or `WEALTH_WATCHER_DATABASE_URL` env var, normalized to `postgresql+psycopg://`), never hardcode connection strings.
 
 ## Tooling & Code Style
 
@@ -79,7 +79,7 @@ All four contracts in `[tool.importlinter]` inside `pyproject.toml` **must stay 
   - `tests/unit/` (`@pytest.mark.unit`): isolated layer & branch coverage.
   - `tests/integration/` (`@pytest.mark.integration`): real SQLite + real Kinvo `.xlsx` multi-layer flows.
   - `tests/e2e/` (`@pytest.mark.e2e`): full ASGI HTTP journeys using `AsgiClient` + `inline_threadpool` from `tests/conftest.py` (works reliably even in socket-restricted sandboxes).
-- Never mutate the developer's local `data/wealth_watcher.db` in tests; always use the `isolated_db` or `seeded_db` fixtures.
+- Never mutate the developer's local `wealth_watcher` database in tests; always use the `isolated_db` or `seeded_db` fixtures (which run against `wealth_watcher_test`).
 
 ## Common Commands
 

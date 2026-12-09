@@ -288,12 +288,13 @@ def test_controller_input_validation_and_upload_limit(
 
 
 def test_create_app_lifespan_and_spa_serving(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inline_threadpool: None
+    isolated_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
 ) -> None:
     """Verify lifespan auto-seeding and SPA serving with and without compiled frontend."""
-    db_file = tmp_path / "spa_test.db"
-    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(db_file))
-
+    _ = isolated_db
     # 1) With fake dist folder containing assets + index.html + robots.txt
     fake_dist = tmp_path / "dist"
     (fake_dist / "assets").mkdir(parents=True)
@@ -308,6 +309,12 @@ def test_create_app_lifespan_and_spa_serving(
     events = client.run_lifespan()
     assert any(e["type"] == "lifespan.startup.complete" for e in events)
     assert any(e["type"] == "lifespan.shutdown.complete" for e in events)
+
+    # Also verify lifespan when auto-seeding is disabled
+    monkeypatch.setenv("WEALTH_WATCHER_AUTO_SEED", "false")
+    events_no_seed = client.run_lifespan()
+    assert any(e["type"] == "lifespan.startup.complete" for e in events_no_seed)
+    monkeypatch.delenv("WEALTH_WATCHER_AUTO_SEED", raising=False)
 
     assert client.request("GET", "/").status_code == 200
     assert "Wealth Watcher" in client.request("GET", "/positions").text

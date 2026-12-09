@@ -1,17 +1,46 @@
 services:
+  db:
+    image: postgres:16-alpine
+    container_name: wealth-watcher-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wealth_watcher}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wealth_watcher}
+      POSTGRES_DB: ${POSTGRES_DB:-wealth_watcher}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - wealth_watcher_pgdata:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-wealth_watcher} -d ${POSTGRES_DB:-wealth_watcher}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
   wealth-watcher:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: wealth-watcher
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
     environment:
-      WEALTH_WATCHER_DB_PATH: /app/data/wealth_watcher.db
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-wealth_watcher}:${POSTGRES_PASSWORD:-wealth_watcher}@db:5432/${POSTGRES_DB:-wealth_watcher}
+      WEALTH_WATCHER_AUTO_SEED: ${WEALTH_WATCHER_AUTO_SEED:-false}
       WEALTH_WATCHER_ALLOWED_HOSTS: ${WEALTH_WATCHER_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}
       WEALTH_WATCHER_API_TOKEN: ${WEALTH_WATCHER_API_TOKEN:-}
-    volumes:
-      - wealth_watcher_data:/app/data
     read_only: true
     tmpfs:
       - /tmp
@@ -32,8 +61,8 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
     restart: unless-stopped
 
 volumes:
-  wealth_watcher_data:
+  wealth_watcher_pgdata:

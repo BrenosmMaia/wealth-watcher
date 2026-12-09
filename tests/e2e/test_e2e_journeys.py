@@ -39,14 +39,11 @@ class _FakeHttpClient:
 
 
 def test_e2e_cold_start_onboarding_and_spa_assets(
-    tmp_path: Path,
-    sample_kinvo_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_db: str,
     inline_threadpool: None,
 ) -> None:
     """E2E: Fresh boot seeds Kinvo data, serves dashboard API, and serves built SPA."""
-    _ = sample_kinvo_dir
-    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(tmp_path / "e2e_onboard.db"))
+    _ = isolated_db
     app = create_app()
     client = AsgiClient(app)
 

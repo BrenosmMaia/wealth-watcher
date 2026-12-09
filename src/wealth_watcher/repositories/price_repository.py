@@ -1,10 +1,13 @@
-"""SQLite repository for asset price overrides and market quote cache."""
+"""PostgreSQL repository for asset price overrides and market quote cache."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from wealth_watcher.core.database import get_conn
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from wealth_watcher.core.database import get_conn, price_overrides_table
 
 
 class PriceRepository:
@@ -17,7 +20,7 @@ class PriceRepository:
             Mapping from product name to override record dictionary.
         """
         with get_conn() as conn:
-            rows = conn.execute("SELECT * FROM price_overrides").fetchall()
+            rows = conn.execute(select(price_overrides_table)).mappings().all()
             return {r["product"]: dict(r) for r in rows}
 
     def upsert(self, *, product: str, price: float, source: str, updated_at: str) -> None:
@@ -29,18 +32,23 @@ class PriceRepository:
             source: Origin label (``"manual"`` or ``"market"``).
             updated_at: ISO UTC timestamp string.
         """
+        p = price_overrides_table
+        stmt = pg_insert(p).values(
+            product=product,
+            price=price,
+            source=source,
+            updated_at=updated_at,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["product"],
+            set_={
+                "price": stmt.excluded.price,
+                "source": stmt.excluded.source,
+                "updated_at": stmt.excluded.updated_at,
+            },
+        )
         with get_conn() as conn:
-            conn.execute(
-                """
-                INSERT INTO price_overrides (product, price, source, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(product) DO UPDATE SET
-                    price = excluded.price,
-                    source = excluded.source,
-                    updated_at = excluded.updated_at
-                """,
-                (product, price, source, updated_at),
-            )
+            conn.execute(stmt)
 
     def upsert_market_batch(self, items: list[dict[str, Any]], updated_at: str) -> None:
         """Persist synced market quotes while preserving existing manual overrides.
@@ -49,25 +57,30 @@ class PriceRepository:
             items: List of dicts containing ``product`` and ``price``.
             updated_at: ISO UTC timestamp string.
         """
+        if not items:
+            return
+        p = price_overrides_table
+        rows = [
+            {
+                "product": item["product"],
+                "price": item["price"],
+                "source": "market",
+                "updated_at": updated_at,
+            }
+            for item in items
+        ]
+        stmt = pg_insert(p).values(rows)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["product"],
+            set_={
+                "price": stmt.excluded.price,
+                "source": "market",
+                "updated_at": stmt.excluded.updated_at,
+            },
+            where=p.c.source != "manual",
+        )
         with get_conn() as conn:
-            for item in items:
-                existing = conn.execute(
-                    "SELECT source FROM price_overrides WHERE product = ?",
-                    (item["product"],),
-                ).fetchone()
-                if existing and existing["source"] == "manual":
-                    continue
-                conn.execute(
-                    """
-                    INSERT INTO price_overrides (product, price, source, updated_at)
-                    VALUES (?, ?, 'market', ?)
-                    ON CONFLICT(product) DO UPDATE SET
-                        price = excluded.price,
-                        source = 'market',
-                        updated_at = excluded.updated_at
-                    """,
-                    (item["product"], item["price"], updated_at),
-                )
+            conn.execute(stmt)
 
     def delete(self, product: str) -> None:
         """Remove a single product's price override.
@@ -75,8 +88,9 @@ class PriceRepository:
         Args:
             product: Exact product identifier.
         """
+        p = price_overrides_table
         with get_conn() as conn:
-            conn.execute("DELETE FROM price_overrides WHERE product = ?", (product,))
+            conn.execute(delete(p).where(p.c.product == product))
 
     def rename_product(self, old_product: str, new_product: str) -> None:
         """Migrate an existing price override from ``old_product`` to ``new_product``.
@@ -85,27 +99,35 @@ class PriceRepository:
             old_product: Current product identifier.
             new_product: New product identifier.
         """
+        p = price_overrides_table
         with get_conn() as conn:
-            existing = conn.execute(
-                "SELECT price, source, updated_at FROM price_overrides WHERE product = ?",
-                (old_product,),
-            ).fetchone()
+            existing = (
+                conn.execute(
+                    select(p.c.price, p.c.source, p.c.updated_at).where(p.c.product == old_product)
+                )
+                .mappings()
+                .first()
+            )
             if not existing:
                 return
-            conn.execute("DELETE FROM price_overrides WHERE product = ?", (old_product,))
-            conn.execute(
-                """
-                INSERT INTO price_overrides (product, price, source, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(product) DO UPDATE SET
-                    price = excluded.price,
-                    source = excluded.source,
-                    updated_at = excluded.updated_at
-                """,
-                (new_product, existing["price"], existing["source"], existing["updated_at"]),
+            conn.execute(delete(p).where(p.c.product == old_product))
+            stmt = pg_insert(p).values(
+                product=new_product,
+                price=existing["price"],
+                source=existing["source"],
+                updated_at=existing["updated_at"],
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["product"],
+                set_={
+                    "price": stmt.excluded.price,
+                    "source": stmt.excluded.source,
+                    "updated_at": stmt.excluded.updated_at,
+                },
+            )
+            conn.execute(stmt)
 
     def delete_all(self) -> None:
         """Clear all stored price overrides."""
         with get_conn() as conn:
-            conn.execute("DELETE FROM price_overrides")
+            conn.execute(delete(price_overrides_table))

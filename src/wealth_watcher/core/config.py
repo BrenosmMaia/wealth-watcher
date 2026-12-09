@@ -6,7 +6,12 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
-DEFAULT_DB_PATH = BASE_DIR / "data" / "wealth_watcher.db"
+DEFAULT_DATABASE_URL = (
+    "postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher"
+)
+DEFAULT_TEST_DATABASE_URL = (
+    "postgresql+psycopg://wealth_watcher:wealth_watcher@127.0.0.1:5432/wealth_watcher_test"
+)
 FRONTEND_DIST = BASE_DIR / "web" / "dist"
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -85,16 +90,53 @@ INSTITUTION_MAP: dict[str, str] = {
 DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
 
 
-def get_db_path() -> Path:
-    """Resolve the active SQLite database path and ensure its parent exists.
+def normalize_database_url(raw_url: str) -> str:
+    """Normalize a PostgreSQL connection URL to use the ``psycopg`` v3 driver.
+
+    Args:
+        raw_url: Raw connection string (``postgres://``, ``postgresql://``, or
+            ``postgresql+psycopg://``).
 
     Returns:
-        Path to the SQLite database file.
+        Normalized SQLAlchemy PostgreSQL connection URL.
+
+    Raises:
+        ValueError: If the URL does not use a PostgreSQL scheme.
     """
-    custom = os.environ.get("WEALTH_WATCHER_DB_PATH")
-    path = Path(custom) if custom else DEFAULT_DB_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return path
+    cleaned = raw_url.strip()
+    if cleaned.startswith("postgres://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgres://")
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgresql://")
+    if cleaned.startswith("postgresql+psycopg://"):
+        return cleaned
+    raise ValueError("DATABASE_URL deve utilizar o dialeto PostgreSQL (postgresql://)")
+
+
+def get_database_url() -> str:
+    """Resolve the active PostgreSQL database URL from environment or local default.
+
+    Returns:
+        Normalized SQLAlchemy PostgreSQL connection URL.
+    """
+    raw = (
+        os.environ.get("DATABASE_URL", "").strip()
+        or os.environ.get("WEALTH_WATCHER_DATABASE_URL", "").strip()
+        or DEFAULT_DATABASE_URL
+    )
+    return normalize_database_url(raw)
+
+
+def is_auto_seed_enabled() -> bool:
+    """Return whether default Kinvo auto-seeding should run on startup when empty.
+
+    Returns:
+        ``True`` unless ``WEALTH_WATCHER_AUTO_SEED`` is explicitly disabled.
+    """
+    raw = os.environ.get("WEALTH_WATCHER_AUTO_SEED")
+    if raw is None:
+        return True
+    return raw.strip().lower() in {"1", "true", "yes"}
 
 
 def get_allowed_hosts() -> list[str]:

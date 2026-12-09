@@ -20,9 +20,10 @@ from wealth_watcher.core.config import (
     FRONTEND_DIST,
     get_allowed_hosts,
     get_api_token,
+    is_auto_seed_enabled,
     is_docs_enabled,
 )
-from wealth_watcher.core.database import init_db
+from wealth_watcher.core.database import dispose_engine, init_db
 from wealth_watcher.services import ImporterService
 
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -176,7 +177,7 @@ class SecurityMiddleware:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
-    """Initialize SQLite schema and auto-seed the default spreadsheet on startup.
+    """Initialize PostgreSQL schema and optionally auto-seed the default spreadsheet.
 
     Args:
         _app: FastAPI application instance.
@@ -185,8 +186,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         Control back to FastAPI for the application lifetime.
     """
     init_db()
-    ImporterService().seed_default_if_empty()
-    yield
+    if is_auto_seed_enabled():
+        ImporterService().seed_default_if_empty()
+    try:
+        yield
+    finally:
+        dispose_engine()
 
 
 def create_app() -> FastAPI:

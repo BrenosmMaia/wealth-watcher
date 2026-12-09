@@ -1,9 +1,12 @@
-"""SQLite repository for application settings and financial benchmarks."""
+"""PostgreSQL repository for application settings and financial benchmarks."""
 
 from __future__ import annotations
 
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
 from wealth_watcher.core.config import DEFAULT_SETTINGS
-from wealth_watcher.core.database import get_conn
+from wealth_watcher.core.database import get_conn, settings_table
 
 
 class SettingsRepository:
@@ -15,8 +18,9 @@ class SettingsRepository:
         Returns:
             Dictionary mapping setting keys to string values.
         """
+        s = settings_table
         with get_conn() as conn:
-            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            rows = conn.execute(select(s.c.key, s.c.value)).mappings().all()
             data = dict(DEFAULT_SETTINGS)
             for row in rows:
                 data[row["key"]] = row["value"]
@@ -31,13 +35,15 @@ class SettingsRepository:
         Returns:
             Full updated settings dictionary.
         """
-        with get_conn() as conn:
-            for key, value in updates.items():
-                conn.execute(
-                    """
-                    INSERT INTO settings (key, value) VALUES (?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                    """,
-                    (key, str(value)),
-                )
+        if updates:
+            s = settings_table
+            stmt = pg_insert(s).values(
+                [{"key": key, "value": str(value)} for key, value in updates.items()]
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["key"],
+                set_={"value": stmt.excluded.value},
+            )
+            with get_conn() as conn:
+                conn.execute(stmt)
         return self.get_all()

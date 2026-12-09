@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from collections.abc import Coroutine, MutableMapping
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,11 @@ import anyio._core._fileio as anyio_fileio
 import openpyxl
 import pytest
 from fastapi import FastAPI, routing
+from sqlalchemy import text
 from starlette import concurrency
 
-from wealth_watcher.core.database import init_db
+from wealth_watcher.core.config import DEFAULT_TEST_DATABASE_URL
+from wealth_watcher.core.database import get_conn, init_db
 from wealth_watcher.services import ImporterService, importer_service
 
 SAMPLE_KINVO_ROWS: list[list[object]] = [
@@ -502,33 +505,40 @@ def sample_kinvo_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Path:
-    """Create an empty initialized SQLite database isolated to this test.
+def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> str:
+    """Reset the dedicated PostgreSQL test database and seed default settings/targets.
 
     Args:
-        tmp_path: Temporary pytest directory.
         monkeypatch: Pytest monkeypatch helper.
         sample_kinvo_dir: Temporary directory with the synthetic default spreadsheet.
 
     Returns:
-        Path to the temporary SQLite file.
+        Active PostgreSQL test database URL.
     """
     _ = sample_kinvo_dir
-    db_file = tmp_path / "test_wealth.db"
-    monkeypatch.setenv("WEALTH_WATCHER_DB_PATH", str(db_file))
+    test_url = os.environ.get("WEALTH_WATCHER_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
+    monkeypatch.setenv("DATABASE_URL", test_url)
     init_db()
-    return db_file
+    with get_conn() as conn:
+        conn.execute(
+            text(
+                "TRUNCATE TABLE transactions, price_overrides, "
+                "allocation_targets, settings RESTART IDENTITY"
+            )
+        )
+    init_db()
+    return test_url
 
 
 @pytest.fixture
-def seeded_db(isolated_db: Path) -> Path:
-    """Seed the isolated SQLite database from the synthetic default Kinvo spreadsheet.
+def seeded_db(isolated_db: str) -> str:
+    """Seed the isolated PostgreSQL test database from the synthetic default Kinvo spreadsheet.
 
     Args:
-        isolated_db: Initialized empty SQLite database path.
+        isolated_db: Initialized empty PostgreSQL test database URL.
 
     Returns:
-        Path to the seeded SQLite file.
+        Active PostgreSQL test database URL.
     """
     result = ImporterService().seed_default_if_empty()
     assert result is not None

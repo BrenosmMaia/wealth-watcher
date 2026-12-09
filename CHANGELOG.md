@@ -5,6 +5,20 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-08
+
+### Changed
+
+- **PostgreSQL 16 Migration**: Replaced SQLite with PostgreSQL 16 everywhere (local development, Docker Compose, CI, and production) using **SQLAlchemy 2.0 Core** and **`psycopg[binary]` v3**, with connection pooling (`pool_pre_ping=True`) and `DATABASE_URL` normalization (`postgres://` / `postgresql://` → `postgresql+psycopg://`).
+- **Repositories**: Migrated `TransactionRepository`, `PriceRepository`, `SettingsRepository`, and `TargetRepository` to SQLAlchemy 2.0 Core with native PostgreSQL `ON CONFLICT DO UPDATE` upserts and `RETURNING` clauses.
+- **Docker & CI**: Updated `docker-compose.yml` to run a hardened `postgres:16-alpine` service (`wealth_watcher_pgdata` volume) alongside `wealth-watcher`; updated `Dockerfile` to run `alembic upgrade head` on startup; wired PostgreSQL 16 service containers into `.github/workflows/ci.yml` and `.github/workflows/security.yml`.
+- **Startup Auto-Seeding**: Added `WEALTH_WATCHER_AUTO_SEED` environment flag (disabled by default in `docker-compose.yml` for production safety).
+
+### Added
+
+- **Alembic Migrations**: Added `alembic.ini`, `migrations/env.py`, and initial revision `0001_initial_schema` for versioned PostgreSQL schema evolution.
+- **Makefile Database Targets**: Added `make db-up`, `make db-down`, and `make db-upgrade`.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added
