@@ -1,4 +1,4 @@
-"""PostgreSQL repository for asset price overrides and market quote cache."""
+"""Encrypted PostgreSQL + Guest Sandbox repository for asset price overrides."""
 
 from __future__ import annotations
 
@@ -7,11 +7,14 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from wealth_watcher.core.database import get_conn, price_overrides_table
+from wealth_watcher.core.context import require_guest_id, require_session, require_vault_ctx
+from wealth_watcher.core.crypto import compute_blind_index, decrypt_json, encrypt_json
+from wealth_watcher.core.database import get_conn, user_price_overrides_table
+from wealth_watcher.core.guest_store import get_guest_sandbox
 
 
 class PriceRepository:
-    """Data access repository for the ``price_overrides`` table."""
+    """Data access repository for per-user encrypted ``user_price_overrides``."""
 
     def get_all(self) -> dict[str, dict[str, Any]]:
         """Fetch all persisted price overrides keyed by product name.
@@ -19,9 +22,24 @@ class PriceRepository:
         Returns:
             Mapping from product name to override record dictionary.
         """
+        session = require_session()
+        if session.is_guest:
+            return {
+                k: dict(v)
+                for k, v in get_guest_sandbox(require_guest_id(session)).price_overrides.items()
+            }
+
+        user_id, dek, aad = require_vault_ctx(session)
+        p = user_price_overrides_table
         with get_conn() as conn:
-            rows = conn.execute(select(price_overrides_table)).mappings().all()
-            return {r["product"]: dict(r) for r in rows}
+            rows = (
+                conn.execute(select(p.c.payload_enc).where(p.c.user_id == user_id)).mappings().all()
+            )
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            item = decrypt_json(dek, bytes(row["payload_enc"]), aad=aad)
+            result[str(item["product"])] = item
+        return result
 
     def upsert(self, *, product: str, price: float, source: str, updated_at: str) -> None:
         """Insert or update a price override entry.
@@ -32,20 +50,27 @@ class PriceRepository:
             source: Origin label (``"manual"`` or ``"market"``).
             updated_at: ISO UTC timestamp string.
         """
-        p = price_overrides_table
+        session = require_session()
+        payload = {
+            "product": product,
+            "price": float(price),
+            "source": source,
+            "updated_at": updated_at,
+        }
+        if session.is_guest:
+            get_guest_sandbox(require_guest_id(session)).price_overrides[product] = payload
+            return
+
+        user_id, dek, aad = require_vault_ctx(session)
+        p = user_price_overrides_table
         stmt = pg_insert(p).values(
-            product=product,
-            price=price,
-            source=source,
-            updated_at=updated_at,
+            user_id=user_id,
+            product_mac=compute_blind_index(dek, product),
+            payload_enc=encrypt_json(dek, payload, aad=aad),
         )
         stmt = stmt.on_conflict_do_update(
-            index_elements=["product"],
-            set_={
-                "price": stmt.excluded.price,
-                "source": stmt.excluded.source,
-                "updated_at": stmt.excluded.updated_at,
-            },
+            index_elements=["user_id", "product_mac"],
+            set_={"payload_enc": stmt.excluded.payload_enc},
         )
         with get_conn() as conn:
             conn.execute(stmt)
@@ -59,25 +84,49 @@ class PriceRepository:
         """
         if not items:
             return
-        p = price_overrides_table
-        rows = [
-            {
-                "product": item["product"],
-                "price": item["price"],
+        session = require_session()
+        existing = self.get_all()
+
+        if session.is_guest:
+            box = get_guest_sandbox(require_guest_id(session))
+            for item in items:
+                prod = item["product"]
+                if prod in existing and existing[prod].get("source") == "manual":
+                    continue
+                box.price_overrides[prod] = {
+                    "product": prod,
+                    "price": float(item["price"]),
+                    "source": "market",
+                    "updated_at": updated_at,
+                }
+            return
+
+        user_id, dek, aad = require_vault_ctx(session)
+        p = user_price_overrides_table
+        rows_to_upsert: list[dict[str, Any]] = []
+        for item in items:
+            prod = item["product"]
+            if prod in existing and existing[prod].get("source") == "manual":
+                continue
+            payload = {
+                "product": prod,
+                "price": float(item["price"]),
                 "source": "market",
                 "updated_at": updated_at,
             }
-            for item in items
-        ]
-        stmt = pg_insert(p).values(rows)
+            rows_to_upsert.append(
+                {
+                    "user_id": user_id,
+                    "product_mac": compute_blind_index(dek, prod),
+                    "payload_enc": encrypt_json(dek, payload, aad=aad),
+                }
+            )
+        if not rows_to_upsert:
+            return
+        stmt = pg_insert(p).values(rows_to_upsert)
         stmt = stmt.on_conflict_do_update(
-            index_elements=["product"],
-            set_={
-                "price": stmt.excluded.price,
-                "source": "market",
-                "updated_at": stmt.excluded.updated_at,
-            },
-            where=p.c.source != "manual",
+            index_elements=["user_id", "product_mac"],
+            set_={"payload_enc": stmt.excluded.payload_enc},
         )
         with get_conn() as conn:
             conn.execute(stmt)
@@ -88,9 +137,20 @@ class PriceRepository:
         Args:
             product: Exact product identifier.
         """
-        p = price_overrides_table
+        session = require_session()
+        if session.is_guest:
+            get_guest_sandbox(require_guest_id(session)).price_overrides.pop(product, None)
+            return
+
+        user_id, dek, _aad = require_vault_ctx(session)
+        p = user_price_overrides_table
         with get_conn() as conn:
-            conn.execute(delete(p).where(p.c.product == product))
+            conn.execute(
+                delete(p).where(
+                    p.c.user_id == user_id,
+                    p.c.product_mac == compute_blind_index(dek, product),
+                )
+            )
 
     def rename_product(self, old_product: str, new_product: str) -> None:
         """Migrate an existing price override from ``old_product`` to ``new_product``.
@@ -99,35 +159,25 @@ class PriceRepository:
             old_product: Current product identifier.
             new_product: New product identifier.
         """
-        p = price_overrides_table
-        with get_conn() as conn:
-            existing = (
-                conn.execute(
-                    select(p.c.price, p.c.source, p.c.updated_at).where(p.c.product == old_product)
-                )
-                .mappings()
-                .first()
-            )
-            if not existing:
-                return
-            conn.execute(delete(p).where(p.c.product == old_product))
-            stmt = pg_insert(p).values(
-                product=new_product,
-                price=existing["price"],
-                source=existing["source"],
-                updated_at=existing["updated_at"],
-            )
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["product"],
-                set_={
-                    "price": stmt.excluded.price,
-                    "source": stmt.excluded.source,
-                    "updated_at": stmt.excluded.updated_at,
-                },
-            )
-            conn.execute(stmt)
+        existing = self.get_all().get(old_product)
+        if not existing:
+            return
+        self.delete(old_product)
+        self.upsert(
+            product=new_product,
+            price=float(existing["price"]),
+            source=str(existing["source"]),
+            updated_at=str(existing["updated_at"]),
+        )
 
     def delete_all(self) -> None:
-        """Clear all stored price overrides."""
+        """Clear all stored price overrides for the active session."""
+        session = require_session()
+        if session.is_guest:
+            get_guest_sandbox(require_guest_id(session)).price_overrides.clear()
+            return
+
+        user_id, _dek, _aad = require_vault_ctx(session)
+        p = user_price_overrides_table
         with get_conn() as conn:
-            conn.execute(delete(price_overrides_table))
+            conn.execute(delete(p).where(p.c.user_id == user_id))

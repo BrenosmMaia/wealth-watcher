@@ -42,12 +42,11 @@ def test_e2e_cold_start_onboarding_and_spa_assets(
     isolated_db: str,
     inline_threadpool: None,
 ) -> None:
-    """E2E: Fresh boot seeds Kinvo data, serves dashboard API, and serves built SPA."""
+    """E2E: Fresh boot serves health, Guest Mode dummy portfolio, and built SPA."""
     _ = isolated_db
     app = create_app()
-    client = AsgiClient(app)
+    client = AsgiClient(app, auto_cookie=False)
 
-    # Cold start triggers lifespan -> init_db + auto-seed from Kinvo .xlsx
     lifespan_events = client.run_lifespan()
     assert any(e["type"] == "lifespan.startup.complete" for e in lifespan_events)
 
@@ -55,12 +54,18 @@ def test_e2e_cold_start_onboarding_and_spa_assets(
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
 
+    # Unauthenticated dashboard returns 401; Guest Mode opens dummy portfolio
+    assert client.request("GET", "/api/dashboard").status_code == 401
+    guest = client.request("POST", "/api/auth/guest")
+    assert guest.status_code == 200
+    assert guest.json()["is_guest"] is True
+
     dash = client.request("GET", "/api/dashboard")
     assert dash.status_code == 200
     body = dash.json()
-    assert body["summary"]["transactions_count"] == SAMPLE_KINVO_TX_COUNT
-    assert body["summary"]["total_equity"] > 150000
-    assert len(body["evolution"]) >= 12
+    assert body["summary"]["transactions_count"] >= 8
+    assert body["summary"]["total_equity"] > 50000
+    assert len(body["evolution"]) >= 6
 
     # Compiled JS frontend SPA is served at "/" and unknown API routes return 404
     if (FRONTEND_DIST / "index.html").exists():

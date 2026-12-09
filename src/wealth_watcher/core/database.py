@@ -1,4 +1,4 @@
-"""PostgreSQL connection management, SQLAlchemy Core schema, and bootstrapping."""
+"""PostgreSQL connection management, Zero-Knowledge encrypted vault schema, and bootstrapping."""
 
 from __future__ import annotations
 
@@ -7,73 +7,91 @@ from contextlib import contextmanager
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     Connection,
-    Double,
     Engine,
+    ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     Table,
     Text,
     create_engine,
-    func,
-    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from .config import DEFAULT_SETTINGS, DEFAULT_TARGETS, get_database_url
+from .config import DEFAULT_SETTINGS, get_database_url
 
 metadata = MetaData()
 
-transactions_table = Table(
-    "transactions",
+users_table = Table(
+    "users",
     metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),
-    Column("date", Text, nullable=False),
-    Column("product", Text, nullable=False),
-    Column("asset_type", Text, nullable=False),
-    Column("operation", Text, nullable=False),
-    Column("institution", Text, nullable=False),
-    Column("connection", Text, nullable=False, server_default=text("''")),
-    Column("unit_price", Double, nullable=False, server_default=text("0.0")),
-    Column("quantity", Double, nullable=False, server_default=text("0.0")),
-    Column("cost", Double, nullable=False, server_default=text("0.0")),
-    Column("exchange_rate", Double, nullable=False, server_default=text("0.0")),
-    Column("total_value", Double, nullable=False, server_default=text("0.0")),
-    Column("source_order", Integer, nullable=False, server_default=text("0")),
-    Column("notes", Text, nullable=False, server_default=text("''")),
-    Column("fingerprint", Text, nullable=True),
+    Column("email", Text, nullable=False, unique=True),
+    Column("name", Text, nullable=False, server_default=text("''")),
+    Column("auth_provider", Text, nullable=False, server_default=text("'email'")),
+    Column("google_sub", Text, nullable=True, unique=True),
+    Column("password_hash", Text, nullable=True),
+    Column("vault_salt", LargeBinary, nullable=False),
+    Column("encrypted_dek", LargeBinary, nullable=False),
+    Column("is_admin", Boolean, nullable=False, server_default=text("false")),
     Column(
         "created_at",
         Text,
         nullable=False,
         server_default=text("CURRENT_TIMESTAMP::text"),
     ),
-    Index("idx_tx_date", "date"),
-    Index("idx_tx_product", "product"),
-    Index("idx_tx_fingerprint", "fingerprint"),
 )
 
-price_overrides_table = Table(
-    "price_overrides",
+invite_codes_table = Table(
+    "invite_codes",
     metadata,
-    Column("product", Text, primary_key=True),
-    Column("price", Double, nullable=False),
-    Column("source", Text, nullable=False, server_default=text("'manual'")),
-    Column("updated_at", Text, nullable=False),
+    Column("code", Text, primary_key=True),
+    Column("created_by", BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+    Column("max_uses", Integer, nullable=False, server_default=text("1")),
+    Column("uses_count", Integer, nullable=False, server_default=text("0")),
+    Column("revoked", Boolean, nullable=False, server_default=text("false")),
+    Column("note", Text, nullable=False, server_default=text("''")),
+    Column(
+        "created_at",
+        Text,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP::text"),
+    ),
 )
 
-allocation_targets_table = Table(
-    "allocation_targets",
+user_transactions_table = Table(
+    "user_transactions",
     metadata,
-    Column("asset_type", Text, primary_key=True),
-    Column("target_pct", Double, nullable=False),
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("payload_enc", LargeBinary, nullable=False),
+    Column("fingerprint_mac", Text, nullable=True),
+    Index("idx_utx_user_id", "user_id"),
+    Index("idx_utx_user_fp", "user_id", "fingerprint_mac"),
 )
 
-settings_table = Table(
-    "settings",
+user_price_overrides_table = Table(
+    "user_price_overrides",
+    metadata,
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("product_mac", Text, primary_key=True),
+    Column("payload_enc", LargeBinary, nullable=False),
+)
+
+user_allocation_targets_table = Table(
+    "user_allocation_targets",
+    metadata,
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("payload_enc", LargeBinary, nullable=False),
+)
+
+global_settings_table = Table(
+    "global_settings",
     metadata,
     Column("key", Text, primary_key=True),
     Column("value", Text, nullable=False),
@@ -121,31 +139,15 @@ def get_conn() -> Generator[Connection]:
 
 
 def init_db() -> None:
-    """Create database tables, indexes, and default configuration if absent."""
+    """Create database tables, indexes, and default global benchmarks if absent."""
     engine = get_engine()
     metadata.create_all(engine)
 
     with engine.begin() as conn:
         if DEFAULT_SETTINGS:
             stmt = (
-                pg_insert(settings_table)
+                pg_insert(global_settings_table)
                 .values([{"key": k, "value": v} for k, v in DEFAULT_SETTINGS.items()])
                 .on_conflict_do_nothing(index_elements=["key"])
             )
             conn.execute(stmt)
-
-        existing_targets = conn.execute(
-            select(func.count()).select_from(allocation_targets_table)
-        ).scalar_one()
-        if existing_targets == 0 and DEFAULT_TARGETS:
-            target_stmt = (
-                pg_insert(allocation_targets_table)
-                .values(
-                    [
-                        {"asset_type": asset, "target_pct": pct}
-                        for asset, pct in DEFAULT_TARGETS.items()
-                    ]
-                )
-                .on_conflict_do_nothing(index_elements=["asset_type"])
-            )
-            conn.execute(target_stmt)

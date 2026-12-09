@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent.parent
@@ -88,6 +90,13 @@ INSTITUTION_MAP: dict[str, str] = {
 
 
 DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
+INVITE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+SESSION_COOKIE_NAME = "ww_session"
+PENDING_GOOGLE_COOKIE_NAME = "ww_google_pending"
+GOOGLE_STATE_COOKIE_NAME = "ww_google_state"
+SESSION_TTL_SECONDS = 7 * 24 * 3600
+PENDING_AUTH_TTL_SECONDS = 15 * 60
+_EPHEMERAL_SESSION_SECRET: bytes = secrets.token_bytes(32)
 
 
 def normalize_database_url(raw_url: str) -> str:
@@ -127,18 +136,6 @@ def get_database_url() -> str:
     return normalize_database_url(raw)
 
 
-def is_auto_seed_enabled() -> bool:
-    """Return whether default Kinvo auto-seeding should run on startup when empty.
-
-    Returns:
-        ``True`` unless ``WEALTH_WATCHER_AUTO_SEED`` is explicitly disabled.
-    """
-    raw = os.environ.get("WEALTH_WATCHER_AUTO_SEED")
-    if raw is None:
-        return True
-    return raw.strip().lower() in {"1", "true", "yes"}
-
-
 def get_allowed_hosts() -> list[str]:
     """Resolve allowed HTTP ``Host`` header values to prevent DNS rebinding.
 
@@ -150,14 +147,60 @@ def get_allowed_hosts() -> list[str]:
     return parsed or list(DEFAULT_ALLOWED_HOSTS)
 
 
-def get_api_token() -> str | None:
-    """Resolve the optional API bearer token from ``WEALTH_WATCHER_API_TOKEN``.
+def get_session_secret() -> bytes:
+    """Resolve the 32-byte AES-256 key used to seal ``HttpOnly`` session cookies.
 
     Returns:
-        Configured bearer token string, or ``None`` when authentication is not enabled.
+        32-byte symmetric key derived from ``WEALTH_WATCHER_SESSION_SECRET`` /
+        ``SESSION_SECRET``, or a process-local random secret when unset in development.
     """
-    token = os.environ.get("WEALTH_WATCHER_API_TOKEN", "").strip()
-    return token or None
+    raw = (
+        os.environ.get("WEALTH_WATCHER_SESSION_SECRET", "").strip()
+        or os.environ.get("SESSION_SECRET", "").strip()
+    )
+    if raw:
+        return hashlib.sha256(raw.encode("utf-8")).digest()
+    return _EPHEMERAL_SESSION_SECRET
+
+
+def get_admin_email() -> str | None:
+    """Resolve the configured admin email allowed to manage invite codes.
+
+    Returns:
+        Lowercased admin email string, or ``None`` if unset.
+    """
+    email = os.environ.get("WEALTH_WATCHER_ADMIN_EMAIL", "").strip().lower()
+    return email or None
+
+
+def get_google_oauth_config() -> tuple[str, str, str] | None:
+    """Resolve Google OAuth 2.0 credentials when configured in the environment.
+
+    Returns:
+        Tuple ``(client_id, client_secret, redirect_uri)``, or ``None`` if unconfigured.
+    """
+    client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        return None
+    redirect_uri = os.environ.get("GOOGLE_REDIRECT_URI", "").strip()
+    if not redirect_uri:
+        base_url = os.environ.get("APP_BASE_URL", "http://localhost:8000").strip().rstrip("/")
+        redirect_uri = f"{base_url}/api/auth/google/callback"
+    return client_id, client_secret, redirect_uri
+
+
+def is_cookie_secure() -> bool:
+    """Return whether auth cookies should set the ``Secure`` attribute.
+
+    Returns:
+        ``True`` when ``WEALTH_WATCHER_COOKIE_SECURE`` is enabled.
+    """
+    return os.environ.get("WEALTH_WATCHER_COOKIE_SECURE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
 
 def is_docs_enabled() -> bool:

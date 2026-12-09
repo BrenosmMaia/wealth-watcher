@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import hmac
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from http.cookies import SimpleCookie
 from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote, urlparse
 
@@ -18,13 +18,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from wealth_watcher.controllers import ALL_ROUTERS
 from wealth_watcher.core.config import (
     FRONTEND_DIST,
+    SESSION_COOKIE_NAME,
     get_allowed_hosts,
-    get_api_token,
-    is_auto_seed_enabled,
     is_docs_enabled,
 )
+from wealth_watcher.core.context import reset_current_session, set_current_session
 from wealth_watcher.core.database import dispose_engine, init_db
-from wealth_watcher.services import ImporterService
+from wealth_watcher.services import decode_session_cookie
 
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 SAFE_FETCH_SITES = frozenset({"same-origin", "none"})
@@ -113,8 +113,18 @@ def _resolve_dist_file(dist_dir: Path, requested_path: str) -> tuple[Path | None
     return resolved, False
 
 
+def _extract_cookie(headers: Headers, name: str) -> str | None:
+    raw_cookie = headers.get("cookie", "")
+    if not raw_cookie:
+        return None
+    jar = SimpleCookie()
+    jar.load(raw_cookie)
+    morsel = jar.get(name)
+    return morsel.value if morsel is not None else None
+
+
 class SecurityMiddleware:
-    """Pure ASGI middleware enforcing optional bearer auth, CSRF checks, and security headers."""
+    """Pure ASGI middleware enforcing sealed session auth, CSRF checks, and security headers."""
 
     def __init__(self, app: ASGIApp) -> None:
         """Initialize the middleware wrapping the downstream ASGI app.
@@ -150,20 +160,6 @@ class SecurityMiddleware:
                 message = {**message, "headers": raw_headers}
             await send(message)
 
-        api_token = get_api_token()
-        if api_token and path.startswith("/api/") and path != "/api/health":
-            auth_header = headers.get("authorization", "")
-            prefix = "Bearer "
-            provided = auth_header[len(prefix) :] if auth_header.startswith(prefix) else ""
-            if not provided or not hmac.compare_digest(provided, api_token):
-                resp = JSONResponse(
-                    status_code=401,
-                    content={"detail": "Autenticação necessária"},
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-                await resp(scope, receive, send_with_security_headers)
-                return
-
         if method in STATE_CHANGING_METHODS and not _is_same_origin_request(headers):
             resp = JSONResponse(
                 status_code=403,
@@ -172,12 +168,28 @@ class SecurityMiddleware:
             await resp(scope, receive, send_with_security_headers)
             return
 
-        await self.app(scope, receive, send_with_security_headers)
+        session = decode_session_cookie(_extract_cookie(headers, SESSION_COOKIE_NAME))
+        is_protected_api = (
+            path.startswith("/api/") and path != "/api/health" and not path.startswith("/api/auth/")
+        )
+        if is_protected_api and session is None:
+            resp = JSONResponse(
+                status_code=401,
+                content={"detail": "Autenticação necessária"},
+            )
+            await resp(scope, receive, send_with_security_headers)
+            return
+
+        token = set_current_session(session)
+        try:
+            await self.app(scope, receive, send_with_security_headers)
+        finally:
+            reset_current_session(token)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
-    """Initialize PostgreSQL schema and optionally auto-seed the default spreadsheet.
+    """Initialize PostgreSQL schema on startup and dispose pools on shutdown.
 
     Args:
         _app: FastAPI application instance.
@@ -186,8 +198,6 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         Control back to FastAPI for the application lifetime.
     """
     init_db()
-    if is_auto_seed_enabled():
-        ImporterService().seed_default_if_empty()
     try:
         yield
     finally:

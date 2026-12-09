@@ -100,3 +100,45 @@ class AssetRegistrationPayload(BaseModel):
     fund_category: str = Field(default="", max_length=64)
     fund_name: str = Field(default="", max_length=200)
     fund_cnpj: str = Field(default="", max_length=32)
+
+
+class RegisterPayload(BaseModel):
+    """Request body schema for creating an email + password account."""
+
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=8, max_length=128)
+    name: str = Field(default="", max_length=120)
+    invite_code: str = Field(default="", max_length=32)
+
+
+class LoginPayload(BaseModel):
+    """Request body schema for email + password authentication."""
+
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class GoogleCompletePayload(BaseModel):
+    """Request body schema for completing first-time Google OAuth vault setup."""
+
+    pin: str = Field(..., min_length=6, max_length=128)
+    invite_code: str = Field(default="", max_length=32)
+
+
+class GoogleUnlockPayload(BaseModel):
+    """Request body schema for unlocking a Google account's encrypted vault."""
+
+    pin: str = Field(..., min_length=1, max_length=128)
+
+
+class GoogleResetVaultPayload(BaseModel):
+    """Request body schema for wiping and resetting a Google user's encrypted vault."""
+
+    new_pin: str = Field(..., min_length=6, max_length=128)
+
+
+class InviteCreatePayload(BaseModel):
+    """Request body schema for admin creation of a new XXX-XXX invite code."""
+
+    max_uses: int = Field(default=1, ge=1, le=100)
+    note: str = Field(default="", max_length=120)

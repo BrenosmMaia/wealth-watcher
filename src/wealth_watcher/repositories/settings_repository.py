@@ -1,4 +1,4 @@
-"""PostgreSQL repository for application settings and financial benchmarks."""
+"""PostgreSQL repository for shared global macro benchmarks (CDI, IPCA, USD/BRL)."""
 
 from __future__ import annotations
 
@@ -6,19 +6,19 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from wealth_watcher.core.config import DEFAULT_SETTINGS
-from wealth_watcher.core.database import get_conn, settings_table
+from wealth_watcher.core.database import get_conn, global_settings_table
 
 
 class SettingsRepository:
-    """Data access repository for the ``settings`` key-value table."""
+    """Data access repository for the ``global_settings`` key-value table."""
 
     def get_all(self) -> dict[str, str]:
-        """Load persisted settings merged over application defaults.
+        """Load persisted global benchmarks merged over application defaults.
 
         Returns:
             Dictionary mapping setting keys to string values.
         """
-        s = settings_table
+        s = global_settings_table
         with get_conn() as conn:
             rows = conn.execute(select(s.c.key, s.c.value)).mappings().all()
             data = dict(DEFAULT_SETTINGS)
@@ -27,7 +27,7 @@ class SettingsRepository:
             return data
 
     def upsert_many(self, updates: dict[str, str]) -> dict[str, str]:
-        """Insert or update one or more setting entries.
+        """Insert or update one or more global benchmark entries.
 
         Args:
             updates: Mapping of setting keys to new values.
@@ -36,7 +36,7 @@ class SettingsRepository:
             Full updated settings dictionary.
         """
         if updates:
-            s = settings_table
+            s = global_settings_table
             stmt = pg_insert(s).values(
                 [{"key": key, "value": str(value)} for key, value in updates.items()]
             )

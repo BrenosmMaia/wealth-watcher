@@ -6,10 +6,12 @@ import pytest
 
 from wealth_watcher.core.config import (
     DEFAULT_DATABASE_URL,
+    get_admin_email,
     get_allowed_hosts,
-    get_api_token,
     get_database_url,
-    is_auto_seed_enabled,
+    get_google_oauth_config,
+    get_session_secret,
+    is_cookie_secure,
     is_docs_enabled,
     normalize_database_url,
 )
@@ -43,22 +45,41 @@ def test_config_database_url_and_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="PostgreSQL"):
         normalize_database_url("sqlite:///local.db")
 
-    monkeypatch.delenv("WEALTH_WATCHER_AUTO_SEED", raising=False)
-    assert is_auto_seed_enabled() is True
-    monkeypatch.setenv("WEALTH_WATCHER_AUTO_SEED", "false")
-    assert is_auto_seed_enabled() is False
-    monkeypatch.setenv("WEALTH_WATCHER_AUTO_SEED", "true")
-    assert is_auto_seed_enabled() is True
+    monkeypatch.delenv("WEALTH_WATCHER_SESSION_SECRET", raising=False)
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+    assert len(get_session_secret()) == 32
+    monkeypatch.setenv("SESSION_SECRET", "my-prod-secret")
+    assert len(get_session_secret()) == 32
+
+    monkeypatch.delenv("WEALTH_WATCHER_ADMIN_EMAIL", raising=False)
+    assert get_admin_email() is None
+    monkeypatch.setenv("WEALTH_WATCHER_ADMIN_EMAIL", " Admin@Example.com ")
+    assert get_admin_email() == "admin@example.com"
+
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("GOOGLE_REDIRECT_URI", raising=False)
+    assert get_google_oauth_config() is None
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "csec")
+    monkeypatch.setenv("APP_BASE_URL", "https://ww.example.com/")
+    assert get_google_oauth_config() == (
+        "cid",
+        "csec",
+        "https://ww.example.com/api/auth/google/callback",
+    )
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI", "https://custom/cb")
+    assert get_google_oauth_config() == ("cid", "csec", "https://custom/cb")
+
+    monkeypatch.delenv("WEALTH_WATCHER_COOKIE_SECURE", raising=False)
+    assert is_cookie_secure() is False
+    monkeypatch.setenv("WEALTH_WATCHER_COOKIE_SECURE", "true")
+    assert is_cookie_secure() is True
 
     monkeypatch.delenv("WEALTH_WATCHER_ALLOWED_HOSTS", raising=False)
     assert get_allowed_hosts() == ["localhost", "127.0.0.1", "[::1]"]
     monkeypatch.setenv("WEALTH_WATCHER_ALLOWED_HOSTS", "app.local, 10.0.0.5 ")
     assert get_allowed_hosts() == ["app.local", "10.0.0.5"]
-
-    monkeypatch.delenv("WEALTH_WATCHER_API_TOKEN", raising=False)
-    assert get_api_token() is None
-    monkeypatch.setenv("WEALTH_WATCHER_API_TOKEN", "  s3cr3t  ")
-    assert get_api_token() == "s3cr3t"
 
     monkeypatch.delenv("WEALTH_WATCHER_ENABLE_DOCS", raising=False)
     assert is_docs_enabled() is False
