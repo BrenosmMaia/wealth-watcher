@@ -265,8 +265,13 @@ jobs:
             fi
             sleep 1
           done
+          SESSION_COOKIE=$(curl -fsSi -X POST \
+            -H "X-Requested-With: WealthWatcher" \
+            http://127.0.0.1:8000/api/auth/guest \
+            | awk 'tolower($0) ~ /^set-cookie: ww_session=/ {sub(/^[^=]+=/, ""); sub(/;.*/, ""); gsub(/\r/, ""); print; exit}')
           uvx schemathesis run http://127.0.0.1:8000/openapi.json \
             --checks not_a_server_error \
             --max-examples 15 \
             --header "X-Requested-With: WealthWatcher" \
-            --exclude-path-regex "^/api/(prices/(sync|lookup|search)|performance|assets/register)$"
+            --header "Cookie: ww_session=${SESSION_COOKIE}" \
+            --exclude-path-regex "^/api/(prices/(sync|lookup|search)|performance|assets/register|auth/google/(start|callback)|auth/logout)$"
