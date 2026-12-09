@@ -4,6 +4,7 @@ import {
   Coins,
   Eye,
   EyeOff,
+  FlaskConical,
   LayoutDashboard,
   LineChart,
   LogOut,
@@ -22,6 +23,7 @@ export const NAV_ITEMS = [
   { id: 'transactions', label: 'Lançamentos', short: 'Extrato', icon: ArrowLeftRight },
   { id: 'rebalance', label: 'Rebalanceamento', short: 'Metas', icon: Scale },
   { id: 'income', label: 'Proventos & Vendas', short: 'Proventos', icon: Coins },
+  { id: 'simulator', label: 'Simulador', short: 'Simulador', icon: FlaskConical },
   { id: 'settings', label: 'Importar & Ajustes', short: 'Ajustes', icon: Settings },
 ];
 

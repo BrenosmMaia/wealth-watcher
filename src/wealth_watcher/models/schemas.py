@@ -142,3 +142,30 @@ class InviteCreatePayload(BaseModel):
 
     max_uses: int = Field(default=1, ge=1, le=100)
     note: str = Field(default="", max_length=120)
+
+
+class SimulatorItemPayload(BaseModel):
+    """Single asset configuration for historical return simulation."""
+
+    id: str = Field(..., min_length=1, max_length=64)
+    asset_kind: str = Field(..., min_length=1, max_length=32)
+    purchase_date: str = Field(..., min_length=10, max_length=10)
+    invested_amount: float = Field(default=1000.0, gt=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False)
+    symbol: str = Field(default="", max_length=32)
+    currency_code: str = Field(default="", max_length=16)
+    custom_initial_price: float | None = Field(
+        default=None, gt=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False
+    )
+    fixed_instrument: str = Field(default="", max_length=32)
+    fixed_indexer: str = Field(default="", max_length=16)
+    fixed_rate: float | None = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+    treasury_bond: str = Field(default="", max_length=64)
+    label: str = Field(default="", max_length=120)
+
+
+class SimulatorRequestPayload(BaseModel):
+    """Request body schema for simulating one or more historical asset returns."""
+
+    items: list[SimulatorItemPayload] = Field(..., min_length=1, max_length=15)
+    include_cdi: bool = Field(default=False)
+    include_ibov: bool = Field(default=False)

@@ -288,3 +288,73 @@ def test_e2e_security_hardening_boundaries(seeded_db: Path, inline_threadpool: N
     assert ";'@HYPERLINK" in csv_text
     # 5) Transaction IDs outside signed 64-bit SQLite integer bounds fail cleanly with 422
     assert client.request("DELETE", "/api/transactions/99999999999999999999999").status_code == 422
+
+
+@pytest.mark.e2e
+def test_e2e_simulator_journey(
+    isolated_db: Path,
+    inline_threadpool: None,
+) -> None:
+    """End-to-end journey for simulating historical single-asset returns over HTTP."""
+    _ = (isolated_db, inline_threadpool)
+    app = create_app()
+    client = AsgiClient(app)
+
+    assert client.request("POST", "/api/auth/guest").status_code == 200
+
+    sim_resp = client.request(
+        "POST",
+        "/api/simulator/simulate",
+        json_body={
+            "items": [
+                {
+                    "id": "e2e-cdb",
+                    "asset_kind": "Renda Fixa",
+                    "purchase_date": "2026-01-02",
+                    "invested_amount": 1000.0,
+                    "fixed_instrument": "CDB",
+                    "fixed_indexer": "PRE",
+                    "fixed_rate": 12.0,
+                }
+            ],
+            "include_cdi": False,
+            "include_ibov": False,
+        },
+    )
+    assert sim_resp.status_code == 200
+    body = sim_resp.json()
+    assert len(body["items"]) == 1
+    assert body["items"][0]["label"] == "CDB 12% a.a."
+    assert body["items"][0]["final_value"] > 1000.0
+    assert len(body["items"][0]["points"]) >= 2
+
+    bad_resp = client.request(
+        "POST",
+        "/api/simulator/simulate",
+        json_body={
+            "items": [
+                {
+                    "id": "e2e-bad",
+                    "asset_kind": "Fundo",
+                    "purchase_date": "2026-01-02",
+                    "invested_amount": 1000.0,
+                }
+            ]
+        },
+    )
+    assert bad_resp.status_code == 400
+
+    # Asset daily return history for a seeded guest fixed-income position + 404 for unknown
+    positions = client.request("GET", "/api/positions").json()["positions"]
+    fixed_pos = next(p for p in positions if "Renda Fixa" in p["asset_type"])
+    hist_resp = client.request(
+        "GET", "/api/simulator/asset-history", params={"product": fixed_pos["product"]}
+    )
+    assert hist_resp.status_code == 200
+    assert hist_resp.json()["source"] == "curve"
+    assert len(hist_resp.json()["points"]) >= 2
+
+    missing_hist = client.request(
+        "GET", "/api/simulator/asset-history", params={"product": "DOES_NOT_EXIST"}
+    )
+    assert missing_hist.status_code == 404

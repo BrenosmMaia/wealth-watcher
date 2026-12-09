@@ -6,6 +6,7 @@ from .import_controller import router as import_router
 from .portfolio_controller import router as portfolio_router
 from .rebalance_controller import router as rebalance_router
 from .settings_controller import router as settings_router
+from .simulator_controller import router as simulator_router
 from .transaction_controller import router as transaction_router
 
 ALL_ROUTERS = (
@@ -16,6 +17,7 @@ ALL_ROUTERS = (
     import_router,
     rebalance_router,
     settings_router,
+    simulator_router,
 )
 
 __all__ = [
@@ -26,5 +28,6 @@ __all__ = [
     "portfolio_router",
     "rebalance_router",
     "settings_router",
+    "simulator_router",
     "transaction_router",
 ]

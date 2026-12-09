@@ -7,6 +7,7 @@ from .market_service import MarketService
 from .performance_service import PerformanceService
 from .portfolio_service import PortfolioService
 from .settings_service import SettingsService
+from .simulator_service import SimulatorService
 from .transaction_service import TransactionService
 
 __all__ = [
@@ -17,6 +18,7 @@ __all__ = [
     "PerformanceService",
     "PortfolioService",
     "SettingsService",
+    "SimulatorService",
     "TransactionService",
     "decode_session_cookie",
 ]
