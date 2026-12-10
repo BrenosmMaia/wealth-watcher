@@ -289,13 +289,13 @@ def test_importer_service_b3_integration_and_errors(
             filename="b3.xlsx", raw_bytes=_make_xlsx([["ColA", "ColB"]]), mode="merge"
         )
 
-    monkeypatch.setattr(
-        "wealth_watcher.services.importer_service._read_xlsx_rows",
-        lambda _raw: (_ for _ in ()).throw(RuntimeError("unexpected zip error")),
-    )
-    with pytest.raises(ValidationError, match="arquivo inválido ou corrompido"):
-        svc.import_b3_bytes(filename="b3.xlsx", raw_bytes=b"PK", mode="merge")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "wealth_watcher.services.importer_service._read_xlsx_rows",
+            lambda _raw: (_ for _ in ()).throw(RuntimeError("unexpected zip error")),
+        )
+        with pytest.raises(ValidationError, match="arquivo inválido ou corrompido"):
+            svc.import_b3_bytes(filename="b3.xlsx", raw_bytes=b"PK", mode="merge")
 
     xlsx_bytes = _make_xlsx(
         [
@@ -326,21 +326,21 @@ def test_importer_service_b3_integration_and_errors(
     # Default httpx.Client branch in _classify_b3_ticker_online
     clear_b3_ticker_cache()
     real_client = httpx.Client
-    monkeypatch.setattr(
-        httpx,
-        "Client",
-        lambda: real_client(
-            transport=httpx.MockTransport(
-                lambda _req: httpx.Response(
-                    200,
-                    json={"chart": {"result": [{"meta": {"instrumentType": "ETF"}}]}},
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            httpx,
+            "Client",
+            lambda: real_client(
+                transport=httpx.MockTransport(
+                    lambda _req: httpx.Response(
+                        200,
+                        json={"chart": {"result": [{"meta": {"instrumentType": "ETF"}}]}},
+                    )
                 )
-            )
-        ),
-    )
-    assert _classify_b3_ticker_online("BOVA11") == ("ETF", "")
+            ),
+        )
+        assert _classify_b3_ticker_online("BOVA11") == ("ETF", "")
     clear_b3_ticker_cache()
-    monkeypatch.undo()
 
     res = svc.import_spreadsheet_bytes(
         filename="negociacao-2026.xlsx",

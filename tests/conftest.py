@@ -547,6 +547,25 @@ def sample_kinvo_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return repo_dir
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _force_test_database_url() -> Generator[None]:
+    """Pin ``DATABASE_URL`` to the dedicated test database for the entire pytest session.
+
+    Prevents any test (even one calling ``monkeypatch.undo()`` or omitting ``isolated_db``)
+    from accidentally writing to the developer's local ``wealth_watcher`` database.
+    """
+    test_url = os.environ.get("WEALTH_WATCHER_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
+    prev_db_url = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = test_url
+    try:
+        yield
+    finally:
+        if prev_db_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prev_db_url
+
+
 @pytest.fixture
 def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Generator[str]:
     """Reset the dedicated PostgreSQL test database and bind an authenticated test user vault.

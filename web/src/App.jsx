@@ -23,9 +23,33 @@ function isQuoteSyncStale(lastSyncIso) {
   return Number.isNaN(ts) || Date.now() - ts > AUTO_SYNC_STALE_MS;
 }
 
+function DashboardStatusCard({ error, onRetry }) {
+  if (error) {
+    return (
+      <div className="card" style={{ textAlign: 'center', padding: 48 }}>
+        <div style={{ color: 'var(--danger)', fontWeight: 600, marginBottom: 8 }}>
+          Não foi possível carregar sua carteira
+        </div>
+        <div className="text-muted" style={{ marginBottom: 16 }}>
+          {error}
+        </div>
+        <button type="button" className="btn btn-primary" onClick={onRetry}>
+          Tentar novamente
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="card" style={{ textAlign: 'center', padding: 64, color: 'var(--text-muted)' }}>
+      Carregando sua carteira...
+    </div>
+  );
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [dashboard, setDashboard] = useState(null);
+  const [dashboardError, setDashboardError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -56,6 +80,7 @@ export default function App() {
   }, []);
 
   const loadDashboard = useCallback(async () => {
+    setDashboardError(null);
     try {
       const data = await api.getDashboard();
       setDashboard(data);
@@ -69,6 +94,7 @@ export default function App() {
           pending_google: null,
         }));
       } else {
+        setDashboardError(err.message || 'Erro inesperado ao carregar sua carteira.');
         notify(`Erro ao carregar dados: ${err.message}`, 'error');
       }
     } finally {
@@ -119,6 +145,7 @@ export default function App() {
     clearPerformanceCache();
     setLoginInitialMode(nextMode);
     setDashboard(null);
+    setDashboardError(null);
     setSelectedAsset(null);
     setAuthState((prev) => ({
       authenticated: false,
@@ -307,12 +334,13 @@ export default function App() {
 
         <div className="content-container">
           {loading || !dashboard ? (
-            <div
-              className="card"
-              style={{ textAlign: 'center', padding: 64, color: 'var(--text-muted)' }}
-            >
-              Carregando sua carteira...
-            </div>
+            <DashboardStatusCard
+              error={dashboardError}
+              onRetry={() => {
+                setLoading(true);
+                loadDashboard();
+              }}
+            />
           ) : (
             <>
               {activeTab === 'dashboard' && (
