@@ -10,6 +10,7 @@ from tests.conftest import (
     SAMPLE_CLOSED_ASSETS_COUNT,
     SAMPLE_KINVO_TX_COUNT,
     SAMPLE_OPEN_ASSETS_COUNT,
+    make_kinvo_xlsx_bytes,
 )
 from wealth_watcher.models.schemas import (
     SettingsPayload,
@@ -183,3 +184,152 @@ def test_benchmark_cdi_update_recalculates_fixed_income(seeded_db: Path) -> None
     )
 
     assert high_rf > low_rf
+
+
+def test_b3_movimentacao_and_negociacao_import_to_portfolio_and_etf_hierarchy(
+    isolated_db: Path,
+) -> None:
+    """Verify B3 Movimentação + Negociação merge, ETF BR vs BDR hierarchy, and idempotency."""
+    _ = isolated_db
+    importer = ImporterService()
+    portfolio_svc = PortfolioService()
+
+    mov_xlsx = make_kinvo_xlsx_bytes(
+        [
+            [
+                "Entrada/Saída",
+                "Data",
+                "Movimentação",
+                "Produto",
+                "Instituição",
+                "Quantidade",
+                "Preço unitário",
+                "Valor da Operação",
+            ],
+            [
+                "Credito",
+                "10/01/2026",
+                "Transferência - Liquidação",
+                "BOVA11 - ISHARES IBOVESPA FDO DE INDICE",
+                "INTER DTVM LTDA",
+                10,
+                120.0,
+                1200.0,
+            ],
+            [
+                "Credito",
+                "12/01/2026",
+                "Transferência - Liquidação",
+                "IVVB11 - ISHARES S&P 500 FDO DE INDICE",
+                "NU INVEST CORRETORA DE VALORES S.A.",
+                5,
+                340.0,
+                1700.0,
+            ],
+            [
+                "Credito",
+                "15/01/2026",
+                "Rendimento",
+                "HGLG11 - CSHG LOGÍSTICA - FII",
+                "NU INVEST CORRETORA DE VALORES S.A.",
+                10,
+                1.1,
+                11.0,
+            ],
+            [
+                "Credito",
+                "18/01/2026",
+                "Direito de Subscrição",
+                "HGLG12 - DIREITO",
+                "NU INVEST CORRETORA DE VALORES S.A.",
+                10,
+                "-",
+                "-",
+            ],
+        ],
+        include_header=False,
+    )
+    mov_res = importer.import_spreadsheet_bytes(
+        filename="movimentacao-2026.xlsx", raw_bytes=mov_xlsx, template="b3", mode="merge"
+    )
+    assert mov_res["b3_format"] == "movimentacao"
+    assert mov_res["inserted"] == 3
+    assert mov_res["ignored"] == 1
+
+    # Re-importing the exact same B3 file in merge mode must be idempotent
+    dup_res = importer.import_spreadsheet_bytes(
+        filename="movimentacao-2026.xlsx", raw_bytes=mov_xlsx, template="b3", mode="merge"
+    )
+    assert dup_res["inserted"] == 0
+    assert dup_res["skipped"] == 3
+
+    neg_xlsx = make_kinvo_xlsx_bytes(
+        [
+            [
+                "Data do Negócio",
+                "Tipo de Movimentação",
+                "Mercado",
+                "Prazo/Vencimento",
+                "Instituição",
+                "Código de Negociação",
+                "Quantidade",
+                "Preço",
+                "Valor",
+            ],
+            [
+                "20/01/2026",
+                "Compra",
+                "Mercado Fracionário",
+                "-",
+                "XP INVESTIMENTOS CCTVM S/A",
+                "PETR4F",
+                25,
+                38.0,
+                950.0,
+            ],
+        ],
+        include_header=False,
+    )
+    neg_res = importer.import_spreadsheet_bytes(
+        filename="negociacao-2026.xlsx", raw_bytes=neg_xlsx, template="b3", mode="merge"
+    )
+    assert neg_res["b3_format"] == "negociacao"
+    assert neg_res["inserted"] == 1
+
+    positions = portfolio_svc.compute_portfolio()["positions"]
+    bova = next(p for p in positions if p["ticker"] == "BOVA11")
+    ivvb = next(p for p in positions if p["ticker"] == "IVVB11")
+    petr = next(p for p in positions if p["product"] == "PETR4")
+    assert (bova["asset_category"], bova["asset_subcategory"]) == ("Renda Variável", "ETF BR")
+    assert (ivvb["asset_category"], ivvb["asset_subcategory"]) == ("Renda Variável", "BDR")
+    assert petr["institution"] == "XP Investimentos"
+    assert petr["quantity"] == pytest.approx(25.0)
+
+
+def test_wealth_watcher_csv_export_reimport_roundtrip_preserves_portfolio_totals(
+    seeded_db: Path,
+) -> None:
+    """Verify full-portfolio CSV export -> Modelo Wealth Watcher re-import is lossless."""
+    _ = seeded_db
+    tx_svc = TransactionService()
+    importer_svc = ImporterService()
+    portfolio_svc = PortfolioService()
+
+    before = portfolio_svc.compute_portfolio()["summary"]
+    csv_bytes = tx_svc.export_csv_bytes()
+
+    reimport = importer_svc.import_spreadsheet_bytes(
+        filename="wealth-watcher-extrato.csv",
+        raw_bytes=csv_bytes,
+        template="wealth_watcher",
+        mode="replace",
+    )
+    assert reimport["inserted"] == SAMPLE_KINVO_TX_COUNT
+
+    after = portfolio_svc.compute_portfolio()["summary"]
+    assert after["open_assets_count"] == before["open_assets_count"]
+    assert after["closed_assets_count"] == before["closed_assets_count"]
+    assert after["total_cost_basis"] == pytest.approx(before["total_cost_basis"], abs=0.05)
+    assert after["total_equity"] == pytest.approx(before["total_equity"], abs=0.05)
+    assert after["realized_pnl"] == pytest.approx(before["realized_pnl"], abs=0.05)
+    assert after["total_dividends"] == pytest.approx(before["total_dividends"], abs=0.05)

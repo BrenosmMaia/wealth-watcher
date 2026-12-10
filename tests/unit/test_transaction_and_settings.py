@@ -93,13 +93,30 @@ def test_transaction_service_filters_crud_and_csv(isolated_db: Path) -> None:
             ),
         )
 
-    csv_text = svc.export_csv_bytes().decode("utf-8-sig")
-    assert "Data;Produto;Tipo;Operação;Instituição" in csv_text
+    csv_bytes = svc.export_csv_bytes()
+    csv_text = csv_bytes.decode("utf-8-sig")
+    assert (
+        "Data;Ativo;Tipo;Operação;Quantidade;Preço Unitário;Instituição;Taxa;Taxas;Valor Total"
+        in csv_text
+    )
     assert "BSOX39 - BKR SEMICONDDRN" in csv_text
+    assert ";Compra;" in csv_text
+    assert ";Venda;" in csv_text
 
-    assert svc.delete_transaction(tx1["id"]) == {"status": "deleted", "id": tx1["id"]}
+    # Round-trip: exported CSV imports cleanly back as Modelo Wealth Watcher
+    reimport = importer_service.ImporterService().import_spreadsheet_bytes(
+        filename="wealth-watcher-extrato.csv",
+        raw_bytes=csv_bytes,
+        template="wealth_watcher",
+        mode="replace",
+    )
+    assert reimport["inserted"] == 3
+    tx_reloaded = svc.list_transactions(product="BSOX39 - BKR SEMICONDDRN")["transactions"]
+    tx1_id = next(t["id"] for t in tx_reloaded if t["operation"] == "Aplicação")
+
+    assert svc.delete_transaction(tx1_id) == {"status": "deleted", "id": tx1_id}
     with pytest.raises(ResourceNotFoundError, match="Lançamento não encontrado"):
-        svc.delete_transaction(tx1["id"])
+        svc.delete_transaction(tx1_id)
 
     # Invalid dates raise domain ValidationError instead of leaking ValueError
     with pytest.raises(ValidationError, match="Formato de data inválido"):

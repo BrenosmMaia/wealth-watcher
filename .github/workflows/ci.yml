@@ -17,7 +17,7 @@ env:
 
 jobs:
   changelog:
-    name: Changelog Check (PR)
+    name: Version & Changelog Check (PR)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -30,15 +30,65 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Require CHANGELOG.md update in PR
+      - name: Require version bump in pyproject.toml and matching CHANGELOG.md section
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          if ! git diff --name-only "origin/${BASE_REF}...HEAD" | grep -qx "CHANGELOG.md"; then
-            echo "::error::CHANGELOG.md must be updated in every Pull Request."
-            exit 1
-          fi
-          echo "CHANGELOG.md updated in this PR."
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          base_ref = os.environ["BASE_REF"]
+          diff_files = subprocess.check_output(
+              ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"],
+              text=True,
+          ).splitlines()
+
+          if "CHANGELOG.md" not in diff_files:
+              print("::error::CHANGELOG.md must be updated in every Pull Request.")
+              sys.exit(1)
+
+          base_pyproject_raw = subprocess.check_output(
+              ["git", "show", f"origin/{base_ref}:pyproject.toml"],
+              text=True,
+          )
+          base_version = str(tomllib.loads(base_pyproject_raw)["project"]["version"]).strip()
+          head_version = str(
+              tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          ).strip()
+
+          if head_version == base_version:
+              print(
+                  f"::error::pyproject.toml version must be bumped in every Pull Request "
+                  f"(still {head_version})."
+              )
+              sys.exit(1)
+
+          tag = f"v{head_version}"
+          existing_tag = subprocess.run(
+              ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if existing_tag.returncode == 0:
+              print(f"::error::Git tag {tag} already exists. Choose a new version.")
+              sys.exit(1)
+
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          if not re.search(rf"^## \[{re.escape(head_version)}\]", changelog, re.MULTILINE):
+              print(
+                  f"::error::CHANGELOG.md must include a '## [{head_version}]' section "
+                  f"matching pyproject.toml."
+              )
+              sys.exit(1)
+
+          print(f"Version bumped {base_version} -> {head_version} with matching CHANGELOG.md entry.")
+          PY
 
   backend:
     name: Backend (Lint, Arch, Typecheck & 100% Coverage)

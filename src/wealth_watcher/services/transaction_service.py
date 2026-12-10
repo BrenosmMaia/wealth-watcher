@@ -243,38 +243,45 @@ class TransactionService:
         return {"status": "deleted", "id": tx_id}
 
     def export_csv_bytes(self) -> bytes:
-        """Render all transactions into a semicolon-delimited UTF-8 CSV payload.
+        """Render all transactions into a Modelo Wealth Watcher UTF-8 CSV payload.
+
+        The exported columns match the native Wealth Watcher spreadsheet template so
+        the downloaded file can be re-imported directly without modification.
 
         Returns:
             UTF-8-SIG encoded CSV bytes ready for HTTP download.
         """
         rows = self._tx_repo.list_reverse_chronological()
+        op_export_map = {"Aplicação": "Compra", "Resgate": "Venda"}
         buffer = io.StringIO()
         writer = csv.writer(buffer, delimiter=";")
         writer.writerow(
             [
                 "Data",
-                "Produto",
+                "Ativo",
                 "Tipo",
                 "Operação",
-                "Instituição",
-                "Valor Unitário",
                 "Quantidade",
-                "Custo",
+                "Preço Unitário",
+                "Instituição",
+                "Taxa",
+                "Taxas",
                 "Valor Total",
                 "Observações",
             ]
         )
         for r in rows:
+            op_label = op_export_map.get(r["operation"], r["operation"])
             writer.writerow(
                 [
                     sanitize_csv_cell(r["date"]),
                     sanitize_csv_cell(r["product"]),
                     sanitize_csv_cell(r["asset_type"]),
-                    sanitize_csv_cell(r["operation"]),
+                    sanitize_csv_cell(op_label),
+                    f"{r['quantity']:.8f}".rstrip("0").rstrip(".") or "0",
+                    f"{r['unit_price']:.6f}".rstrip("0").rstrip(".") or "0",
                     sanitize_csv_cell(r["institution"]),
-                    f"{r['unit_price']:.6f}",
-                    f"{r['quantity']:.8f}",
+                    "",
                     f"{r['cost']:.2f}",
                     f"{r['total_value']:.2f}",
                     sanitize_csv_cell(r["notes"] or ""),

@@ -1,0 +1,82 @@
+name: Release Tag
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    name: Create Git Tag & GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read version and extract CHANGELOG notes
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          version = str(pyproject["project"]["version"]).strip()
+          tag = f"v{version}"
+
+          existing = subprocess.run(
+              ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          output_path = Path(os.environ["GITHUB_OUTPUT"])
+          if existing.returncode == 0:
+              print(f"Tag {tag} already exists — skipping release.")
+              output_path.write_text(f"should_release=false\ntag={tag}\n", encoding="utf-8")
+              sys.exit(0)
+
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          match = pattern.search(changelog)
+          if not match or not match.group(1).strip():
+              print(
+                  f"::error::CHANGELOG.md is missing a non-empty '## [{version}]' section.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          Path("release_notes.md").write_text(match.group(1).strip() + "\n", encoding="utf-8")
+          output_path.write_text(f"should_release=true\ntag={tag}\n", encoding="utf-8")
+          print(f"Prepared release {tag}.")
+          PY
+
+      - name: Publish git tag and GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          gh release create "$TAG" \
+            --target "$TARGET_SHA" \
+            --title "$TAG" \
+            --notes-file release_notes.md
