@@ -23,7 +23,23 @@ MIN_FIXED_ANNUAL_RATE = -50.0
 MAX_FIXED_ANNUAL_RATE = 200.0
 MAX_ACCRUAL_DAYS = 36525
 MAX_EVOLUTION_MONTHS = 1200
-BDR_TICKER_OVERRIDES = frozenset({"NASD11", "IVVB11", "SPXI11", "ACWI11", "WRLD11"})
+INTL_ETF_KEYWORDS = (
+    "s&p",
+    "sp500",
+    "nasdaq",
+    "msci",
+    "world",
+    "global",
+    "acwi",
+    "usa",
+    "eua",
+    "china",
+    "euro",
+    "japan",
+    "russell",
+    "dow jones",
+    "treasury",
+)
 NON_RENAMABLE_ASSET_TYPES = frozenset({"Ação", "FII", "BDR", "ETF", "Criptomoeda"})
 
 
@@ -64,10 +80,15 @@ def classify_asset_hierarchy(product: str, asset_type: str = "") -> tuple[str, s
         result = ("Renda Variável", "Criptomoedas")
     elif (
         type_low == "bdr"
-        or ticker in BDR_TICKER_OVERRIDES
         or bool(re.match(r"^[A-Z]{4}(34|39)$", ticker))
+        or (
+            (type_low == "etf" or ticker.endswith("11"))
+            and any(kw in prod_low for kw in INTL_ETF_KEYWORDS)
+        )
     ):
         result = ("Renda Variável", "BDR")
+    elif type_low == "etf":
+        result = ("Renda Variável", "ETF BR")
     elif "fii" in type_low or "imobili" in prod_low:
         result = ("Renda Variável", "FIIs")
     elif type_low in {"ação", "acao", "ações", "acoes"}:

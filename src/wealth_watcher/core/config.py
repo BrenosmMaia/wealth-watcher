@@ -44,6 +44,7 @@ ASSET_CLASS_COLORS: dict[str, str] = {
     "Fundo": "#6366F1",
     "Moeda": "#14B8A6",
     "FII": "#F97316",
+    "ETF": "#A855F7",
     "Outros": "#94A3B8",
 }
 
@@ -63,6 +64,7 @@ ASSET_SUBCATEGORY_COLORS: dict[str, str] = {
     "Criptomoedas": "#F59E0B",
     "BDR": "#EC4899",
     "Ações": "#8B5CF6",
+    "ETF BR": "#A855F7",
     "Fundos de Ações": "#6366F1",
     "FIIs": "#F97316",
     "Fundo Multimercado": "#818CF8",

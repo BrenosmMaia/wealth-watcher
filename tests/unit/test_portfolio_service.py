@@ -302,6 +302,14 @@ def test_asset_hierarchy_classification_and_filtering(isolated_db: Path) -> None
         "Renda Variável",
         "Ações",
     )
+    assert classify_asset_hierarchy("BOVA11 - ISHARES IBOVESPA", "ETF") == (
+        "Renda Variável",
+        "ETF BR",
+    )
+    assert classify_asset_hierarchy("USTK11 - ETF S&P TECH", "ETF") == (
+        "Renda Variável",
+        "BDR",
+    )
     assert classify_asset_hierarchy("HGLG11 - FII LOG", "FII") == (
         "Renda Variável",
         "FIIs",
