@@ -98,6 +98,42 @@ const WW_EXAMPLE_ROWS = [
   },
 ];
 
+const B3_EXAMPLE_ROWS = [
+  {
+    id: 'b3-1',
+    dir: 'Credito',
+    date: '15/03/2026',
+    mov: 'Transferência - Liquidação',
+    prod: 'PETR4 - PETROLEO BRASILEIRO S.A.',
+    inst: 'INTER DTVM LTDA',
+    qty: '100',
+    price: '38,50',
+    total: '3.850,00',
+  },
+  {
+    id: 'b3-2',
+    dir: 'Credito',
+    date: '20/03/2026',
+    mov: 'Rendimento',
+    prod: 'HGLG11 - CSHG LOGÍSTICA - FII',
+    inst: 'NU INVEST CORRETORA',
+    qty: '10',
+    price: '1,10',
+    total: '11,00',
+  },
+  {
+    id: 'b3-3',
+    dir: 'Credito',
+    date: '02/04/2026',
+    mov: 'Compra',
+    prod: 'Tesouro Selic 2029',
+    inst: 'XP INVESTIMENTOS CCTVM',
+    qty: '0,5',
+    price: '15.200,00',
+    total: '7.600,00',
+  },
+];
+
 const KINVO_EXAMPLE_ROWS = [
   {
     id: 'k-1',
@@ -153,7 +189,20 @@ Data;Ativo;Tipo;Operação;Quantidade;Preço Unitário;Instituição;Taxa;Taxas;
 
 function SpreadsheetExampleCard({ template, notify }) {
   const isWW = template === 'wealth_watcher';
+  const isB3 = template === 'b3';
   const [copied, setCopied] = useState(false);
+
+  const exampleTitle = isWW
+    ? 'Exemplo Visual — Planilha Modelo Wealth Watcher (.xlsx ou .csv)'
+    : isB3
+      ? 'Exemplo Visual — Planilha Nativa da B3 (.xlsx · Movimentação ou Negociação)'
+      : 'Exemplo Visual — Planilha Modelo Kinvo (.xlsx · aba Extrato)';
+
+  const exampleSubtitle = isWW
+    ? '7 colunas obrigatórias + 3 opcionais (Taxa, Taxas e Valor Total). Categoria, subcategoria e Valor Total são preenchidos automaticamente.'
+    : isB3
+      ? 'Exporte direto da Área do Investidor da B3 (investidor.b3.com.br → Extratos → Movimentação ou Negociação → Excel). Os dois formatos são detectados automaticamente.'
+      : 'Formato secundário compatível com o extrato exportado diretamente do Kinvo.';
 
   const handleCopySpec = async () => {
     try {
@@ -175,15 +224,9 @@ function SpreadsheetExampleCard({ template, notify }) {
         <div>
           <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Table2 size={18} color="var(--accent)" />
-            {isWW
-              ? 'Exemplo Visual — Planilha Modelo Wealth Watcher (.xlsx ou .csv)'
-              : 'Exemplo Visual — Planilha Modelo Kinvo (.xlsx · aba Extrato)'}
+            {exampleTitle}
           </div>
-          <div className="card-subtitle">
-            {isWW
-              ? '7 colunas obrigatórias + 3 opcionais (Taxa, Taxas e Valor Total). Categoria, subcategoria e Valor Total são preenchidos automaticamente.'
-              : 'Formato secundário compatível com o extrato exportado diretamente do Kinvo.'}
-          </div>
+          <div className="card-subtitle">{exampleSubtitle}</div>
         </div>
       </div>
 
@@ -235,6 +278,37 @@ function SpreadsheetExampleCard({ template, notify }) {
               ))}
             </tbody>
           </table>
+        ) : isB3 ? (
+          <table>
+            <thead>
+              <tr>
+                <th>Entrada/Saída</th>
+                <th>Data</th>
+                <th>Movimentação</th>
+                <th>Produto</th>
+                <th>Instituição</th>
+                <th className="num">Quantidade</th>
+                <th className="num">Preço unitário</th>
+                <th className="num">Valor da Operação</th>
+              </tr>
+            </thead>
+            <tbody>
+              {B3_EXAMPLE_ROWS.map((row) => (
+                <tr key={row.id}>
+                  <td>{row.dir}</td>
+                  <td className="mono">{row.date}</td>
+                  <td>{row.mov}</td>
+                  <td>
+                    <strong>{row.prod}</strong>
+                  </td>
+                  <td>{row.inst}</td>
+                  <td className="num">{row.qty}</td>
+                  <td className="num">{row.price}</td>
+                  <td className="num">{row.total}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         ) : (
           <table>
             <thead>
@@ -271,6 +345,25 @@ function SpreadsheetExampleCard({ template, notify }) {
         )}
       </div>
 
+      {isB3 && (
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border)',
+            fontSize: 12,
+            color: 'var(--text-secondary)',
+            lineHeight: 1.55,
+          }}
+        >
+          <strong style={{ color: 'var(--text-primary)' }}>O que é importado:</strong> Compras,
+          vendas, liquidações, dividendos, JCP, rendimentos, bonificações e desdobros (além de
+          negociações fracionárias como <span className="mono">PETR4F → PETR4</span>). Linhas
+          informativas da B3 (direitos de subscrição, empréstimo, transferências internas) são
+          ignoradas automaticamente.
+        </div>
+      )}
+
       {isWW && (
         <div
           style={{
@@ -300,6 +393,25 @@ function SpreadsheetExampleCard({ template, notify }) {
             {' · decimais com vírgula ou ponto · CSV com '}
             <span className="mono">,</span> ou <span className="mono">;</span>.
           </div>
+        </div>
+      )}
+
+      {isB3 && (
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border)',
+            fontSize: 12,
+            color: 'var(--text-secondary)',
+            lineHeight: 1.55,
+          }}
+        >
+          <strong style={{ color: 'var(--text-primary)' }}>O que é importado:</strong> Compras,
+          vendas, liquidações, dividendos, JCP, rendimentos, bonificações e desdobros (além de
+          negociações fracionárias como <span className="mono">PETR4F → PETR4</span>). Linhas
+          informativas da B3 (direitos de subscrição, empréstimo, transferências internas) são
+          ignoradas automaticamente.
         </div>
       )}
 
@@ -336,6 +448,17 @@ function SpreadsheetExampleCard({ template, notify }) {
       )}
     </div>
   );
+}
+
+const TEMPLATE_DROPZONE_LABELS = {
+  wealth_watcher: 'Arraste sua planilha .xlsx ou .csv aqui',
+  b3: 'Arraste sua planilha da B3 (.xlsx) aqui',
+  kinvo: 'Arraste sua planilha Kinvo (.xlsx) aqui',
+};
+
+function getDropzoneHeadline(uploading, template) {
+  if (uploading) return 'Validando e processando planilha...';
+  return TEMPLATE_DROPZONE_LABELS[template] || TEMPLATE_DROPZONE_LABELS.wealth_watcher;
 }
 
 export default function ImportSettingsView({
@@ -435,6 +558,8 @@ export default function ImportSettingsView({
   };
 
   const isWW = template === 'wealth_watcher';
+  const isB3 = template === 'b3';
+  const dropzoneHeadline = getDropzoneHeadline(uploading, template);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -497,7 +622,18 @@ export default function ImportSettingsView({
             </button>
             <button
               type="button"
-              className={isWW ? '' : 'active'}
+              className={isB3 ? 'active' : ''}
+              onClick={() => {
+                setTemplate('b3');
+                setImportError(null);
+                setImportResult(null);
+              }}
+            >
+              Modelo B3
+            </button>
+            <button
+              type="button"
+              className={template === 'kinvo' ? 'active' : ''}
               onClick={() => {
                 setTemplate('kinvo');
                 setImportError(null);
@@ -550,13 +686,7 @@ export default function ImportSettingsView({
           onClick={() => fileRef.current?.click()}
         >
           <Upload size={32} color="var(--accent)" style={{ marginBottom: 10 }} />
-          <div style={{ fontWeight: 700, fontSize: 15 }}>
-            {uploading
-              ? 'Validando e processando planilha...'
-              : isWW
-                ? 'Arraste sua planilha .xlsx ou .csv aqui'
-                : 'Arraste sua planilha Kinvo (.xlsx) aqui'}
-          </div>
+          <div style={{ fontWeight: 700, fontSize: 15 }}>{dropzoneHeadline}</div>
           <div className="text-muted" style={{ fontSize: 13, marginTop: 6 }}>
             {isWW
               ? 'Modelo Wealth Watcher: veja o formato exato das colunas no exemplo visual abaixo'

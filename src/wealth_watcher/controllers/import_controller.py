@@ -35,11 +35,11 @@ async def import_spreadsheet_file(
     template: Annotated[str, Form()] = "wealth_watcher",
     mode: Annotated[str, Form()] = "merge",
 ) -> dict[str, Any]:
-    """Import transactions from a Wealth Watcher (``.xlsx``/``.csv``) or Kinvo (``.xlsx``) file.
+    """Import transactions from a Wealth Watcher, B3 (Área do Investidor), or Kinvo spreadsheet.
 
     Args:
         file: Uploaded spreadsheet file.
-        template: Spreadsheet format, either ``"wealth_watcher"`` or ``"kinvo"``.
+        template: Spreadsheet format: ``"wealth_watcher"``, ``"b3"``, or ``"kinvo"``.
         mode: Import mode, either ``"merge"`` or ``"replace"``.
 
     Returns:

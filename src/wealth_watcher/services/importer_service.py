@@ -20,6 +20,7 @@ import openpyxl
 from wealth_watcher.core.config import BASE_DIR, INSTITUTION_MAP
 from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
 from wealth_watcher.repositories import PriceRepository, TransactionRepository
+from wealth_watcher.services.b3_importer import parse_b3_rows
 
 logger = logging.getLogger(__name__)
 
@@ -826,11 +827,13 @@ class ImporterService:
         Raises:
             ValidationError: If template, mode, file type, or contents are invalid.
         """
-        if template not in ("wealth_watcher", "kinvo"):
-            raise ValidationError("Modelo inválido (use wealth_watcher ou kinvo)")
+        if template not in ("wealth_watcher", "b3", "kinvo"):
+            raise ValidationError("Modelo inválido (use wealth_watcher, b3 ou kinvo)")
         if template == "kinvo":
             res = self.import_kinvo_bytes(filename=filename, raw_bytes=raw_bytes, mode=mode)
             return {**res, "template": "kinvo"}
+        if template == "b3":
+            return self.import_b3_bytes(filename=filename, raw_bytes=raw_bytes, mode=mode)
 
         ext = Path(filename or "").suffix.lower()
         if ext not in (".xlsx", ".csv"):
@@ -848,6 +851,48 @@ class ImporterService:
 
         result = self._tx_repo.bulk_import(records, mode=mode)
         return {"filename": filename, "template": "wealth_watcher", "mode": mode, **result}
+
+    def import_b3_bytes(
+        self, *, filename: str, raw_bytes: bytes, mode: str = "merge"
+    ) -> dict[str, Any]:
+        """Validate, parse, and import an uploaded B3 (Área do Investidor) ``.xlsx`` file.
+
+        Supports both official B3 *Movimentação* and *Negociação* exports.
+
+        Args:
+            filename: Original uploaded filename.
+            raw_bytes: Binary workbook contents.
+            mode: Import strategy (``"merge"`` or ``"replace"``).
+
+        Returns:
+            Import summary with filename, template, detected B3 format, mode, and row counts.
+
+        Raises:
+            ValidationError: If file type, mode, or workbook contents are invalid.
+        """
+        if not filename or not filename.lower().endswith(".xlsx"):
+            raise ValidationError("Envie um arquivo .xlsx exportado da Área do Investidor da B3")
+        if mode not in ("merge", "replace"):
+            raise ValidationError("Modo inválido (use merge ou replace)")
+
+        try:
+            rows = _read_xlsx_rows(raw_bytes)
+            records, b3_format, ignored = parse_b3_rows(rows)
+        except ValidationError:
+            raise
+        except Exception as exc:
+            logger.warning("Failed to parse B3 spreadsheet '%s': %s", filename, exc)
+            raise ValidationError("Erro ao ler planilha: arquivo inválido ou corrompido") from exc
+
+        result = self._tx_repo.bulk_import(records, mode=mode)
+        return {
+            "filename": filename,
+            "template": "b3",
+            "b3_format": b3_format,
+            "ignored": ignored,
+            "mode": mode,
+            **result,
+        }
 
     def import_kinvo_bytes(
         self, *, filename: str, raw_bytes: bytes, mode: str = "merge"

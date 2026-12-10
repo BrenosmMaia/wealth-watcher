@@ -358,3 +358,43 @@ def test_e2e_simulator_journey(
         "GET", "/api/simulator/asset-history", params={"product": "DOES_NOT_EXIST"}
     )
     assert missing_hist.status_code == 404
+
+    # Native B3 spreadsheet upload via POST /api/import/spreadsheet (template="b3")
+    b3_xlsx = make_kinvo_xlsx_bytes(
+        [
+            [
+                "Data do Negócio",
+                "Tipo de Movimentação",
+                "Mercado",
+                "Prazo/Vencimento",
+                "Instituição",
+                "Código de Negociação",
+                "Quantidade",
+                "Preço",
+                "Valor",
+            ],
+            [
+                "15/03/2026",
+                "Compra",
+                "Mercado Fracionário",
+                "-",
+                "INTER DTVM LTDA",
+                "WEGE3F",
+                10,
+                50.0,
+                500.0,
+            ],
+        ],
+        include_header=False,
+    )
+    b3_resp = client.post_multipart(
+        "/api/import/spreadsheet",
+        file_field="file",
+        filename="negociacao-b3.xlsx",
+        file_bytes=b3_xlsx,
+        fields={"template": "b3", "mode": "merge"},
+    )
+    assert b3_resp.status_code == 200
+    assert b3_resp.json()["template"] == "b3"
+    assert b3_resp.json()["b3_format"] == "negociacao"
+    assert b3_resp.json()["inserted"] == 1
