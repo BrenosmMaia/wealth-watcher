@@ -398,3 +398,143 @@ def test_e2e_simulator_journey(
     assert b3_resp.json()["template"] == "b3"
     assert b3_resp.json()["b3_format"] == "negociacao"
     assert b3_resp.json()["inserted"] == 1
+
+
+@pytest.mark.e2e
+def test_e2e_multi_user_zero_knowledge_vault_isolation_and_csv_roundtrip(
+    isolated_db: Path,
+    inline_threadpool: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E2E: Two registered users have isolated encrypted vaults and can port data via CSV."""
+    _ = (isolated_db, inline_threadpool)
+    monkeypatch.setenv("WEALTH_WATCHER_ADMIN_EMAIL", "alice@example.com")
+    app = create_app()
+
+    alice = AsgiClient(app)
+    bob = AsgiClient(app)
+
+    # 1) Alice (admin) registers without invite, creates an invite for Bob, and imports a B3 file
+    reg_alice = alice.request(
+        "POST",
+        "/api/auth/register",
+        json_body={"email": "alice@example.com", "password": "AlicePassword123!", "name": "Alice"},
+    )
+    assert reg_alice.status_code == 200
+
+    invite_resp = alice.request(
+        "POST", "/api/auth/invites", json_body={"max_uses": 1, "note": "Bob"}
+    )
+    assert invite_resp.status_code == 200
+    invite_code = invite_resp.json()["code"]
+
+    b3_xlsx = make_kinvo_xlsx_bytes(
+        [
+            [
+                "Entrada/Saída",
+                "Data",
+                "Movimentação",
+                "Produto",
+                "Instituição",
+                "Quantidade",
+                "Preço unitário",
+                "Valor da Operação",
+            ],
+            [
+                "Credito",
+                "10/02/2026",
+                "Transferência - Liquidação",
+                "BOVA11 - ISHARES IBOVESPA FDO DE INDICE",
+                "INTER DTVM LTDA",
+                10,
+                125.0,
+                1250.0,
+            ],
+        ],
+        include_header=False,
+    )
+    upload = alice.post_multipart(
+        "/api/import/spreadsheet",
+        file_field="file",
+        filename="movimentacao.xlsx",
+        file_bytes=b3_xlsx,
+        fields={"template": "b3", "mode": "merge"},
+    )
+    assert upload.status_code == 200
+    assert upload.json()["inserted"] == 1
+
+    alice_dash = alice.request("GET", "/api/dashboard").json()
+    assert alice_dash["summary"]["open_assets_count"] == 1
+    assert alice_dash["positions"][0]["asset_subcategory"] == "ETF BR"
+
+    exported_csv = alice.request("GET", "/api/transactions/export")
+    assert exported_csv.status_code == 200
+
+    # 2) Bob registers with Alice's invite and sees zero of Alice's data (Zero-Knowledge isolation)
+    reg_bob = bob.request(
+        "POST",
+        "/api/auth/register",
+        json_body={
+            "email": "bob@example.com",
+            "password": "BobPassword123!",
+            "name": "Bob",
+            "invite_code": invite_code,
+        },
+    )
+    assert reg_bob.status_code == 200
+    bob_empty = bob.request("GET", "/api/dashboard").json()
+    assert bob_empty["summary"]["open_assets_count"] == 0
+    assert bob_empty["summary"]["transactions_count"] == 0
+
+    # 3) Bob imports Alice's exported Wealth Watcher CSV and reproduces exact totals
+    bob_import = bob.post_multipart(
+        "/api/import/spreadsheet",
+        file_field="file",
+        filename="backup.csv",
+        file_bytes=exported_csv.content,
+        fields={"template": "wealth_watcher", "mode": "replace"},
+    )
+    assert bob_import.status_code == 200
+    assert bob_import.json()["inserted"] == 1
+    bob_dash = bob.request("GET", "/api/dashboard").json()
+    assert bob_dash["summary"]["total_cost_basis"] == pytest.approx(
+        alice_dash["summary"]["total_cost_basis"]
+    )
+
+
+@pytest.mark.e2e
+def test_e2e_performance_periods_and_custom_range_journey(
+    isolated_db: Path,
+    inline_threadpool: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E2E: Guest queries performance across preset (36m/24m/12m/ytd/6m) and custom ranges."""
+    _ = (isolated_db, inline_threadpool)
+    monkeypatch.setattr(
+        "wealth_watcher.services.performance_service._fetch_yahoo_monthly_returns",
+        lambda *_a, **_kw: _async_empty_dict(),
+    )
+    client = AsgiClient(create_app())
+    assert client.request("POST", "/api/auth/guest").status_code == 200
+
+    for period in ("all", "36m", "24m", "12m", "ytd", "6m"):
+        resp = client.request("GET", "/api/performance", params={"period": period})
+        assert resp.status_code == 200
+        assert resp.json()["period"] == period
+        assert resp.json()["months_count"] >= 1
+
+    custom = client.request(
+        "GET",
+        "/api/performance",
+        params={"period": "custom", "date_from": "2025-01", "date_to": "2025-06"},
+    )
+    assert custom.status_code == 200
+    assert custom.json()["period"] == "custom"
+    assert all("2025-01" <= pt["month"] <= "2025-06" for pt in custom.json()["series"])
+
+    bad_period = client.request("GET", "/api/performance", params={"period": "99y"})
+    assert bad_period.status_code == 422
+
+
+async def _async_empty_dict() -> dict[str, float]:
+    return {}
