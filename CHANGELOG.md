@@ -5,6 +5,18 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-09
+
+### Added
+
+- **Native B3 Spreadsheet Import (`template="b3"`)**: Added **Modelo B3** in **Importar & Ajustes**, auto-detecting both official B3 Área do Investidor `.xlsx` formats (**Extrato de Movimentação** and **Extrato de Negociação**), stripping fractional market suffixes (`PETR4F → PETR4`), normalizing B3 broker names, skipping non-ledger B3 rows automatically, and dynamically classifying `*11` tickers (ETF, FII, Unit) via Yahoo Finance metadata with official name enrichment.
+- **`ETF BR` Subcategory**: Added `Renda Variável › ETF BR` with a dedicated chart/Treemap color (`#A855F7`), classifying international index ETFs dynamically into `Renda Variável › BDR` via official index names (removing the hardcoded `BDR_TICKER_OVERRIDES` list) and domestic ETFs into `Renda Variável › ETF BR`.
+- **Automated Release Tagging & PR Version Gate**: Added `.github/workflows/release.yml` to automatically publish the git tag (`vX.Y.Z`) and GitHub Release from `pyproject.toml` + `CHANGELOG.md` on every merge to `main`, and extended `ci.yml` to enforce a `pyproject.toml` version bump with a matching `CHANGELOG.md` section on every PR.
+
+### Changed
+
+- **Wealth Watcher CSV Export (`GET /api/transactions/export`)**: Updated ledger CSV export to match the native **Modelo Wealth Watcher** template (`Data;Ativo;Tipo;Operação;Quantidade;Preço Unitário;Instituição;Taxa;Taxas;Valor Total;Observações`, exporting `Compra`/`Venda`) so exported backups can be re-imported losslessly without edits.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added
