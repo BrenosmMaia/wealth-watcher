@@ -2,6 +2,7 @@ import { AlertCircle, CheckCircle2, PlusCircle, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { formatBRL } from '../utils/format';
+import DatePicker from './DatePicker';
 
 const ASSET_KINDS = [
   'Ação',
@@ -406,13 +407,11 @@ export default function AdaptiveAssetForm({ onSuccess, notify, submitLabel = 'Ca
 
             <div className="form-field">
               <label htmlFor="rf-maturity">Data de Vencimento</label>
-              <input
+              <DatePicker
                 id="rf-maturity"
-                type="date"
-                required
-                className="input"
                 value={maturityDate}
-                onChange={(e) => setMaturityDate(e.target.value)}
+                max="2060-12-31"
+                onChange={setMaturityDate}
               />
             </div>
           </>
@@ -515,14 +514,7 @@ export default function AdaptiveAssetForm({ onSuccess, notify, submitLabel = 'Ca
 
         <div className="form-field">
           <label htmlFor="adaptive-date">Data da Compra</label>
-          <input
-            id="adaptive-date"
-            type="date"
-            required
-            className="input"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-          />
+          <DatePicker id="adaptive-date" value={date} onChange={setDate} />
         </div>
 
         <div className="form-field">

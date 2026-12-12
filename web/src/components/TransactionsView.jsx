@@ -2,6 +2,7 @@ import { Download, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { formatBRL, formatDateBR, formatQty, getOperationBadgeClass } from '../utils/format';
+import DatePicker from './DatePicker';
 
 export default function TransactionsView({
   hideValues,
@@ -159,19 +160,21 @@ export default function TransactionsView({
           <option value="Desdobramento">Desdobramento</option>
         </select>
 
-        <input
-          type="date"
-          className="input"
-          title="Data inicial"
+        <DatePicker
           value={dateFrom}
-          onChange={(e) => setDateFrom(e.target.value)}
+          onChange={setDateFrom}
+          placeholder="Data inicial"
+          ariaLabel="Data inicial"
+          allowClear
+          style={{ width: 158 }}
         />
-        <input
-          type="date"
-          className="input"
-          title="Data final"
+        <DatePicker
           value={dateTo}
-          onChange={(e) => setDateTo(e.target.value)}
+          onChange={setDateTo}
+          placeholder="Data final"
+          ariaLabel="Data final"
+          allowClear
+          style={{ width: 158 }}
         />
       </div>
 

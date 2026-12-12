@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import AdaptiveAssetForm from './AdaptiveAssetForm';
+import DatePicker from './DatePicker';
 
 const ASSET_TYPES = [
   'Renda Fixa Pós-Fixada',
@@ -152,13 +153,11 @@ export default function TransactionModal({
               <div className="form-grid">
                 <div className="form-field">
                   <label htmlFor="tx-date">Data</label>
-                  <input
+                  <DatePicker
                     id="tx-date"
-                    type="date"
-                    className="input"
-                    required
                     value={form.date}
-                    onChange={(e) => setField('date', e.target.value)}
+                    max="2060-12-31"
+                    onChange={(next) => setField('date', next)}
                   />
                 </div>
 

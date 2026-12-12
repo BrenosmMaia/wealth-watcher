@@ -12,7 +12,6 @@ import {
   Scale,
   Settings,
   Sun,
-  TrendingUp,
 } from 'lucide-react';
 import { formatBRL, formatPct } from '../utils/format.js';
 
@@ -44,9 +43,13 @@ export default function Sidebar({
     <>
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-icon">
-            <TrendingUp size={20} strokeWidth={2.5} />
-          </div>
+          <img
+            src="/logo.svg"
+            alt="Wealth Watcher"
+            width={38}
+            height={38}
+            style={{ borderRadius: 10, flexShrink: 0 }}
+          />
           <div>
             <div className="brand-title">Wealth Watcher</div>
             <div className="brand-sub">Carteira Inteligente</div>

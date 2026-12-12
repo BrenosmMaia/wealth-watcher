@@ -1,12 +1,4 @@
-import {
-  AlertTriangle,
-  KeyRound,
-  LogIn,
-  ShieldCheck,
-  Sparkles,
-  TrendingUp,
-  UserPlus,
-} from 'lucide-react';
+import { AlertTriangle, KeyRound, LogIn, ShieldCheck, Sparkles, UserPlus } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../api';
 
@@ -203,14 +195,18 @@ export default function LoginView({
     <div className="login-shell">
       <div className="login-card">
         <div className="login-brand">
-          <div className="brand-icon">
-            <TrendingUp size={22} strokeWidth={2.5} />
-          </div>
+          <img
+            src="/logo.svg"
+            alt="Wealth Watcher"
+            width={44}
+            height={44}
+            style={{ borderRadius: 11, flexShrink: 0 }}
+          />
           <div>
             <div className="brand-title" style={{ fontSize: '1.25rem' }}>
               Wealth Watcher
             </div>
-            <div className="brand-sub">Carteira Inteligente · Cofre Zero-Knowledge</div>
+            <div className="brand-sub">Carteira Inteligente · Privacidade Total</div>
           </div>
         </div>
 
@@ -312,8 +308,8 @@ export default function LoginView({
                   <div className="zk-notice">
                     <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }} />
                     <span>
-                      Sua carteira é criptografada com sua senha antes de ir para o banco. Se
-                      esquecer a senha, não é possível recuperar os dados — apenas recomeçar do
+                      Sua carteira é criptografada com sua senha antes de ir para o banco de dados.
+                      Se esquecer a senha, não é possível recuperar os dados — apenas recomeçar do
                       zero.
                     </span>
                   </div>
