@@ -15,8 +15,7 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, DateRangeCache
-from wealth_watcher.core.logging_utils import log_upstream_error
-from wealth_watcher.core.upstream_http import upstream_get
+from wealth_watcher.core.upstream_http import upstream_get_json
 from wealth_watcher.models.domain import AssetState, ValidationError
 from wealth_watcher.models.schemas import (
     PortfolioSimulationRequestPayload,
@@ -196,7 +195,7 @@ async def _fetch_yahoo_history(
         datetime.combine(end + timedelta(days=2), datetime.min.time(), tzinfo=UTC).timestamp()
     )
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(safe_symbol, safe='')}"
-    resp = await upstream_get(
+    data = await upstream_get_json(
         client,
         url,
         provider="yahoo-history",
@@ -206,46 +205,39 @@ async def _fetch_yahoo_history(
         headers=YAHOO_HEADERS,
         request_timeout=HTTP_TIMEOUT_SECONDS,
     )
-    if resp is None:
+    if not isinstance(data, dict):
         return None
-    try:
-        results = resp.json().get("chart", {}).get("result") or []
-        result = results[0] if results else None
-        if result is None:
-            return None
-        currency = str(result.get("meta", {}).get("currency") or "BRL").upper()
-        timestamps = result.get("timestamp") or []
-        quotes = (result.get("indicators", {}).get("quote") or [{}])[0]
-        closes = quotes.get("close") or []
-        adj_list = (result.get("indicators", {}).get("adjclose") or [{}])[0].get("adjclose") or []
+    results = data.get("chart", {}).get("result") or []
+    result = results[0] if results else None
+    if result is None:
+        return None
+    currency = str(result.get("meta", {}).get("currency") or "BRL").upper()
+    timestamps = result.get("timestamp") or []
+    quotes = (result.get("indicators", {}).get("quote") or [{}])[0]
+    closes = quotes.get("close") or []
+    adj_list = (result.get("indicators", {}).get("adjclose") or [{}])[0].get("adjclose") or []
 
-        by_day: dict[str, tuple[float, float]] = {}
-        for idx, ts in enumerate(timestamps):
-            raw_close = closes[idx] if idx < len(closes) else None
-            raw_adj = adj_list[idx] if idx < len(adj_list) else raw_close
-            if raw_close is None:
-                continue
-            close_val = float(raw_close)
-            adj_val = float(raw_adj) if raw_adj is not None else close_val
-            if not (
-                math.isfinite(close_val)
-                and math.isfinite(adj_val)
-                and close_val > 0
-                and adj_val > 0
-            ):
-                continue
-            day_iso = datetime.fromtimestamp(int(ts), tz=UTC).date().isoformat()
-            by_day[day_iso] = (close_val, adj_val)
-    except (ValueError, KeyError, TypeError, IndexError) as exc:
-        log_upstream_error(logger, provider="yahoo-history", target=safe_symbol, error=exc)
-        return None
-    else:
-        rows = [(day, vals[0], vals[1]) for day, vals in sorted(by_day.items())]
-        result_tuple: tuple[str, list[tuple[str, float, float]]] | None = None
-        if rows:
-            result_tuple = (currency, rows)
-            _yahoo_history_cache.set_range(safe_symbol, start, end, result_tuple)
-        return result_tuple
+    by_day: dict[str, tuple[float, float]] = {}
+    for idx, ts in enumerate(timestamps):
+        raw_close = closes[idx] if idx < len(closes) else None
+        raw_adj = adj_list[idx] if idx < len(adj_list) else raw_close
+        if raw_close is None:
+            continue
+        close_val = float(raw_close)
+        adj_val = float(raw_adj) if raw_adj is not None else close_val
+        if not (
+            math.isfinite(close_val) and math.isfinite(adj_val) and close_val > 0 and adj_val > 0
+        ):
+            continue
+        day_iso = datetime.fromtimestamp(int(ts), tz=UTC).date().isoformat()
+        by_day[day_iso] = (close_val, adj_val)
+
+    rows = [(day, vals[0], vals[1]) for day, vals in sorted(by_day.items())]
+    result_tuple: tuple[str, list[tuple[str, float, float]]] | None = None
+    if rows:
+        result_tuple = (currency, rows)
+        _yahoo_history_cache.set_range(safe_symbol, start, end, result_tuple)
+    return result_tuple
 
 
 async def _fetch_bcb_series(
@@ -263,7 +255,7 @@ async def _fetch_bcb_series(
     while window_start <= end:
         window_end = min(window_start + timedelta(days=BCB_MAX_WINDOW_DAYS), end)
         url = f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series_id}/dados"
-        resp = await upstream_get(
+        payload = await upstream_get_json(
             client,
             url,
             provider="bcb",
@@ -276,18 +268,13 @@ async def _fetch_bcb_series(
             },
             request_timeout=HTTP_TIMEOUT_SECONDS,
         )
-        if resp is None:
+        if not isinstance(payload, list):
             return []
-        try:
-            payload = resp.json()
-            for item in payload:
-                day = datetime.strptime(str(item["data"]), "%d/%m/%Y").replace(tzinfo=UTC).date()
-                val = float(str(item["valor"]).replace(",", "."))
-                if math.isfinite(val):
-                    rows.append((day, val))
-        except (ValueError, KeyError, TypeError) as exc:
-            log_upstream_error(logger, provider="bcb", target=f"sgs.{series_id}", error=exc)
-            return []
+        for item in payload:
+            day = datetime.strptime(str(item["data"]), "%d/%m/%Y").replace(tzinfo=UTC).date()
+            val = float(str(item["valor"]).replace(",", "."))
+            if math.isfinite(val):
+                rows.append((day, val))
         window_start = window_end + timedelta(days=1)
     rows.sort(key=lambda pair: pair[0])
     if rows:

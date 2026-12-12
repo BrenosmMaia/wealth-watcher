@@ -18,9 +18,11 @@ from wealth_watcher.core.cache import (
 )
 from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.core.upstream_http import (
+    _is_loop_running,
     get_coingecko_headers,
     reset_upstream_state,
     upstream_get,
+    upstream_get_json,
 )
 
 pytestmark = pytest.mark.unit
@@ -130,6 +132,8 @@ def test_log_upstream_error_formats_status_and_exception(caplog: pytest.LogCaptu
 
 def test_upstream_http_pacing_retry_after_and_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify upstream_get pacing, 429/503 retries with Retry-After, and rate-limit cooldown."""
+    assert not _is_loop_running()
+
     monkeypatch.delenv("COINGECKO_DEMO_API_KEY", raising=False)
     assert get_coingecko_headers() == {}
     monkeypatch.setenv("COINGECKO_DEMO_API_KEY", "demo-key-123")
@@ -158,6 +162,8 @@ def test_upstream_http_pacing_retry_after_and_cooldown(monkeypatch: pytest.Monke
             return httpx.Response(429, text="rate limited")
         if "net-err" in url:
             raise httpx.ConnectError("offline")
+        if "bad-json" in url:
+            return httpx.Response(200, text="<html>not json</html>")
         return httpx.Response(200, json={"ok": True})
 
     async def _run() -> None:
@@ -239,6 +245,35 @@ def test_upstream_http_pacing_retry_after_and_cooldown(monkeypatch: pytest.Monke
                 sleeper=_fake_sleep,
             )
             assert r_net is None
+
+            # 5. upstream_get_json decodes JSON, returns None on HTTP error or invalid JSON
+            assert await upstream_get_json(
+                client,
+                "https://example.com/ok1",
+                provider="unknown-no-pace",
+                target="ok",
+                logger=test_logger,
+            ) == {"ok": True}
+            assert (
+                await upstream_get_json(
+                    client,
+                    "https://example.com/net-err",
+                    provider="unknown-no-pace",
+                    target="err",
+                    logger=test_logger,
+                )
+                is None
+            )
+            assert (
+                await upstream_get_json(
+                    client,
+                    "https://example.com/bad-json",
+                    provider="unknown-no-pace",
+                    target="bad-json",
+                    logger=test_logger,
+                )
+                is None
+            )
 
     asyncio.run(_run())
     reset_upstream_state(pacing_enabled=False)

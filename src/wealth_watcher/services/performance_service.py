@@ -11,8 +11,7 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
-from wealth_watcher.core.logging_utils import log_upstream_error
-from wealth_watcher.core.upstream_http import BROWSER_YAHOO_HEADERS, upstream_get
+from wealth_watcher.core.upstream_http import BROWSER_YAHOO_HEADERS, upstream_get_json
 from wealth_watcher.services.portfolio_service import PortfolioService
 
 logger = logging.getLogger(__name__)
@@ -141,7 +140,7 @@ async def _fetch_yahoo_monthly_returns(
         if cached is not None:
             return dict(cached)
 
-    resp = await upstream_get(
+    data = await upstream_get_json(
         client,
         f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}",
         provider="yahoo-benchmark",
@@ -151,16 +150,14 @@ async def _fetch_yahoo_monthly_returns(
         headers=YAHOO_HEADERS,
         request_timeout=8.0,
     )
-    if resp is None:
+    if not isinstance(data, dict):
         return {}
-    try:
-        data = resp.json()
-        result = data["chart"]["result"][0]
-        timestamps = result.get("timestamp") or []
-        closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        log_upstream_error(logger, provider="yahoo-benchmark", target=symbol, error=exc)
+    results = data.get("chart", {}).get("result") or []
+    if not results:
         return {}
+    result = results[0]
+    timestamps = result.get("timestamp") or []
+    closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
 
     month_closes: dict[str, float] = {}
     for ts, close in zip(timestamps, closes, strict=False):

@@ -12,11 +12,10 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.core.cache import HOT_CACHE_TTL_SECONDS, TTLCache
-from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.core.upstream_http import (
     BROWSER_YAHOO_HEADERS,
     get_coingecko_headers,
-    upstream_get,
+    upstream_get_json,
 )
 from wealth_watcher.repositories import PriceRepository, SettingsRepository
 
@@ -90,7 +89,7 @@ async def _fetch_yahoo_quote(client: httpx.AsyncClient, symbol: str) -> dict[str
     if cached is not None:
         return dict(cached)
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(safe_symbol, safe='')}"
-    resp = await upstream_get(
+    data = await upstream_get_json(
         client,
         url,
         provider="yahoo",
@@ -100,26 +99,22 @@ async def _fetch_yahoo_quote(client: httpx.AsyncClient, symbol: str) -> dict[str
         headers=YAHOO_HEADERS,
         request_timeout=8.0,
     )
-    if resp is None:
+    if not isinstance(data, dict):
         return None
-    try:
-        data = resp.json()
-        meta = data.get("chart", {}).get("result", [{}])[0].get("meta", {})
-        price = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")
-        if not price or not math.isfinite(float(price)) or float(price) <= 0:
-            return None
-        result = {
-            "symbol": str(meta.get("symbol") or safe_symbol),
-            "price": float(price),
-            "currency": str(meta.get("currency") or "BRL").upper(),
-            "name": str(meta.get("shortName") or meta.get("longName") or safe_symbol),
-            "exchange": str(meta.get("exchangeName") or ""),
-        }
-        _yahoo_quote_cache.set(safe_symbol, result)
-        return dict(result)
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        log_upstream_error(logger, provider="yahoo", target=safe_symbol, error=exc)
+    results = data.get("chart", {}).get("result") or []
+    meta = results[0].get("meta", {}) if results else {}
+    price = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")
+    if not price or not math.isfinite(float(price)) or float(price) <= 0:
         return None
+    result = {
+        "symbol": str(meta.get("symbol") or safe_symbol),
+        "price": float(price),
+        "currency": str(meta.get("currency") or "BRL").upper(),
+        "name": str(meta.get("shortName") or meta.get("longName") or safe_symbol),
+        "exchange": str(meta.get("exchangeName") or ""),
+    }
+    _yahoo_quote_cache.set(safe_symbol, result)
+    return dict(result)
 
 
 async def _fetch_yahoo_price(client: httpx.AsyncClient, symbol: str) -> float | None:
@@ -133,7 +128,7 @@ async def _fetch_coingecko_brl(client: httpx.AsyncClient, tickers: list[str]) ->
         return {}
     target = ",".join(sorted(set(ids)))
     url = f"https://api.coingecko.com/api/v3/simple/price?ids={target}&vs_currencies=brl"
-    resp = await upstream_get(
+    payload = await upstream_get_json(
         client,
         url,
         provider="coingecko",
@@ -142,25 +137,20 @@ async def _fetch_coingecko_brl(client: httpx.AsyncClient, tickers: list[str]) ->
         headers=get_coingecko_headers() or None,
         request_timeout=8.0,
     )
-    if resp is None:
+    if not isinstance(payload, dict):
         return {}
-    try:
-        payload = resp.json()
-        return {
-            ticker: float(payload[cg_id]["brl"])
-            for ticker, cg_id in COINGECKO_MAP.items()
-            if cg_id in payload and "brl" in payload[cg_id]
-        }
-    except (ValueError, KeyError, TypeError) as exc:
-        log_upstream_error(logger, provider="coingecko", target=target, error=exc)
-        return {}
+    return {
+        ticker: float(payload[cg_id]["brl"])
+        for ticker, cg_id in COINGECKO_MAP.items()
+        if cg_id in payload and "brl" in payload[cg_id]
+    }
 
 
 async def _fetch_usd_brl(client: httpx.AsyncClient) -> float | None:
     cached = _macro_cache.get("usd_brl")
     if cached is not None:
         return cached
-    resp = await upstream_get(
+    data = await upstream_get_json(
         client,
         "https://economia.awesomeapi.com.br/json/last/USD-BRL",
         provider="awesomeapi",
@@ -168,15 +158,12 @@ async def _fetch_usd_brl(client: httpx.AsyncClient) -> float | None:
         logger=logger,
         request_timeout=8.0,
     )
-    if resp is not None:
-        try:
-            bid = resp.json().get("USDBRL", {}).get("bid")
-            if bid and float(bid) > 0:
-                val = float(bid)
-                _macro_cache.set("usd_brl", val)
-                return val
-        except (ValueError, KeyError, TypeError) as exc:
-            log_upstream_error(logger, provider="awesomeapi", target="USD-BRL", error=exc)
+    if isinstance(data, dict):
+        bid = data.get("USDBRL", {}).get("bid")
+        if bid and float(bid) > 0:
+            val = float(bid)
+            _macro_cache.set("usd_brl", val)
+            return val
     fallback = await _fetch_yahoo_price(client, "USDBRL=X")
     if fallback is not None:
         _macro_cache.set("usd_brl", fallback)
@@ -187,7 +174,7 @@ async def _fetch_selic_cdi(client: httpx.AsyncClient) -> float | None:
     cached = _macro_cache.get("cdi_annual")
     if cached is not None:
         return cached
-    resp = await upstream_get(
+    items = await upstream_get_json(
         client,
         "https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados/ultimos/1?formato=json",
         provider="bcb",
@@ -195,18 +182,12 @@ async def _fetch_selic_cdi(client: httpx.AsyncClient) -> float | None:
         logger=logger,
         request_timeout=8.0,
     )
-    if resp is None:
-        return None
-    try:
-        items = resp.json()
-        if items and "valor" in items[-1]:
-            selic = float(str(items[-1]["valor"]).replace(",", "."))
-            if MIN_SELIC_RATE < selic < MAX_SELIC_RATE:
-                val = round(max(0.1, selic - 0.10), 2)
-                _macro_cache.set("cdi_annual", val)
-                return val
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        log_upstream_error(logger, provider="bcb", target="sgs.432", error=exc)
+    if isinstance(items, list) and items and "valor" in items[-1]:
+        selic = float(str(items[-1]["valor"]).replace(",", "."))
+        if MIN_SELIC_RATE < selic < MAX_SELIC_RATE:
+            val = round(max(0.1, selic - 0.10), 2)
+            _macro_cache.set("cdi_annual", val)
+            return val
     return None
 
 
@@ -214,7 +195,7 @@ async def _fetch_ipca_12m(client: httpx.AsyncClient) -> float | None:
     cached = _macro_cache.get("ipca_annual")
     if cached is not None:
         return cached
-    resp = await upstream_get(
+    items = await upstream_get_json(
         client,
         "https://api.bcb.gov.br/dados/serie/bcdata.sgs.13522/dados/ultimos/1?formato=json",
         provider="bcb",
@@ -222,24 +203,18 @@ async def _fetch_ipca_12m(client: httpx.AsyncClient) -> float | None:
         logger=logger,
         request_timeout=8.0,
     )
-    if resp is None:
-        return None
-    try:
-        items = resp.json()
-        if items and "valor" in items[-1]:
-            ipca = float(str(items[-1]["valor"]).replace(",", "."))
-            if MIN_IPCA_RATE < ipca < MAX_IPCA_RATE:
-                val = round(ipca, 2)
-                _macro_cache.set("ipca_annual", val)
-                return val
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        log_upstream_error(logger, provider="bcb", target="sgs.13522", error=exc)
+    if isinstance(items, list) and items and "valor" in items[-1]:
+        ipca = float(str(items[-1]["valor"]).replace(",", "."))
+        if MIN_IPCA_RATE < ipca < MAX_IPCA_RATE:
+            val = round(ipca, 2)
+            _macro_cache.set("ipca_annual", val)
+            return val
     return None
 
 
 async def _fetch_coinbase_spot(client: httpx.AsyncClient, pair: str) -> float | None:
     url = f"https://api.coinbase.com/v2/prices/{quote(pair, safe='-')}/spot"
-    resp = await upstream_get(
+    data = await upstream_get_json(
         client,
         url,
         provider="coinbase",
@@ -247,17 +222,13 @@ async def _fetch_coinbase_spot(client: httpx.AsyncClient, pair: str) -> float | 
         logger=logger,
         request_timeout=8.0,
     )
-    if resp is None:
+    if not isinstance(data, dict):
         return None
-    try:
-        amount = resp.json().get("data", {}).get("amount")
-        if amount is None:
-            return None
-        price = float(amount)
-        return price if math.isfinite(price) and price > 0 else None
-    except (ValueError, KeyError, TypeError) as exc:
-        log_upstream_error(logger, provider="coinbase", target=pair, error=exc)
+    amount = data.get("data", {}).get("amount")
+    if amount is None:
         return None
+    price = float(amount)
+    return price if math.isfinite(price) and price > 0 else None
 
 
 async def _fetch_crypto_fallback_brl(
@@ -527,7 +498,7 @@ class MarketService:
             return [dict(item) for item in cached_results]
 
         async def _query(client: httpx.AsyncClient) -> list[dict[str, Any]]:
-            resp = await upstream_get(
+            data = await upstream_get_json(
                 client,
                 "https://query2.finance.yahoo.com/v1/finance/search",
                 provider="yahoo-search",
@@ -537,13 +508,9 @@ class MarketService:
                 headers=YAHOO_HEADERS,
                 request_timeout=8.0,
             )
-            if resp is None:
+            if not isinstance(data, dict):
                 return []
-            try:
-                quotes = resp.json().get("quotes") or []
-            except (ValueError, KeyError, TypeError) as exc:
-                log_upstream_error(logger, provider="yahoo-search", target=cleaned, error=exc)
-                return []
+            quotes = data.get("quotes") or []
 
             results: list[dict[str, Any]] = []
             for item in quotes:

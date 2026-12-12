@@ -170,3 +170,42 @@ async def upstream_get(
         return None
 
     return None  # pragma: no cover
+
+
+async def upstream_get_json(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    provider: str,
+    target: str,
+    logger: logging.Logger,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    request_timeout: float = 8.0,
+    max_retries: int = 2,
+    base_delay: float = 0.75,
+    clock: Callable[[], float] | None = None,
+    sleeper: Callable[[float], Awaitable[None]] | None = None,
+) -> Any:  # noqa: ANN401
+    """Perform ``upstream_get`` and decode JSON safely, logging a WARNING on parse failure."""
+    resp = await upstream_get(
+        client,
+        url,
+        provider=provider,
+        target=target,
+        logger=logger,
+        params=params,
+        headers=headers,
+        request_timeout=request_timeout,
+        max_retries=max_retries,
+        base_delay=base_delay,
+        clock=clock,
+        sleeper=sleeper,
+    )
+    if resp is None:
+        return None
+    try:
+        return resp.json()
+    except (ValueError, TypeError) as exc:
+        log_upstream_error(logger, provider=provider, target=target, error=exc)
+        return None

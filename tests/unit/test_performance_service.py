@@ -144,11 +144,17 @@ def test_fetch_yahoo_monthly_returns_success_and_failures() -> None:
     }
     client = cast(
         httpx.AsyncClient,
-        _FakeAsyncClient({"%5EBVSP": _FakeResponse(200, payload)}),
+        _FakeAsyncClient(
+            {
+                "%5EBVSP": _FakeResponse(200, payload),
+                "%5EEMPTY": _FakeResponse(200, {"chart": {"result": []}}),
+            }
+        ),
     )
     clear_benchmark_cache()
     live = run_coro(_fetch_yahoo_monthly_returns(client, "^BVSP"))
     assert live == {"2026-03": pytest.approx(0.10)}
+    assert run_coro(_fetch_yahoo_monthly_returns(client, "^EMPTY")) == {}
 
     not_found = run_coro(_fetch_yahoo_monthly_returns(client, "^GSPC"))
     assert not_found == {}
