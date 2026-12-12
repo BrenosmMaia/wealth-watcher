@@ -12,19 +12,16 @@ import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
 from wealth_watcher.core.logging_utils import log_upstream_error
+from wealth_watcher.core.upstream_http import BROWSER_YAHOO_HEADERS, upstream_get
 from wealth_watcher.services.portfolio_service import PortfolioService
 
 logger = logging.getLogger(__name__)
 
 MONTHS_IN_YEAR = 12
-YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (WealthWatcher/2.0)"}
+YAHOO_HEADERS = BROWSER_YAHOO_HEADERS
 YAHOO_BENCHMARK_SYMBOLS: dict[str, str] = {
     "ibov": "^BVSP",
     "sp500": "^GSPC",
-}
-FALLBACK_BENCHMARK_ANNUAL_PCT: dict[str, float] = {
-    "ibov": 10.5,
-    "sp500": 12.0,
 }
 MIN_SAMPLES_FOR_STD = 2
 EPSILON = 1e-12
@@ -144,26 +141,24 @@ async def _fetch_yahoo_monthly_returns(
         if cached is not None:
             return dict(cached)
 
+    resp = await upstream_get(
+        client,
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}",
+        provider="yahoo-benchmark",
+        target=symbol,
+        logger=logger,
+        params={"range": "5y", "interval": "1mo"},
+        headers=YAHOO_HEADERS,
+        request_timeout=8.0,
+    )
+    if resp is None:
+        return {}
     try:
-        resp = await client.get(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}",
-            params={"range": "5y", "interval": "1mo"},
-            headers=YAHOO_HEADERS,
-        )
-        if resp.status_code != httpx.codes.OK:
-            log_upstream_error(
-                logger,
-                provider="yahoo-benchmark",
-                target=symbol,
-                status_code=resp.status_code,
-                error=getattr(resp, "text", ""),
-            )
-            return {}
         data = resp.json()
         result = data["chart"]["result"][0]
         timestamps = result.get("timestamp") or []
         closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         log_upstream_error(logger, provider="yahoo-benchmark", target=symbol, error=exc)
         return {}
 
@@ -356,8 +351,6 @@ class PerformanceService:
         ipca_annual = float(settings.get("ipca_annual", 4.8))
         cdi_monthly = _annual_pct_to_monthly_rate(cdi_annual)
         ipca_monthly = _annual_pct_to_monthly_rate(ipca_annual)
-        ibov_fallback = _annual_pct_to_monthly_rate(FALLBACK_BENCHMARK_ANNUAL_PCT["ibov"])
-        sp500_fallback = _annual_pct_to_monthly_rate(FALLBACK_BENCHMARK_ANNUAL_PCT["sp500"])
 
         full_monthly = _compute_monthly_portfolio_returns(evolution)
         filtered = _filter_by_period(full_monthly, period, date_from=date_from, date_to=date_to)
@@ -386,14 +379,17 @@ class PerformanceService:
         port_rates = [m["rate"] for m in filtered]
         cdi_rates = [cdi_monthly for _ in filtered]
         ipca_rates = [ipca_monthly for _ in filtered]
-        ibov_rates = [live_ibov.get(m, ibov_fallback) for m in months]
-        sp500_rates = [live_sp500.get(m, sp500_fallback) for m in months]
+
+        ibov_available = any(m in live_ibov for m in months)
+        sp500_available = any(m in live_sp500 for m in months)
+        ibov_rates = [live_ibov.get(m, 0.0) for m in months] if ibov_available else []
+        sp500_rates = [live_sp500.get(m, 0.0) for m in months] if sp500_available else []
 
         port_cum_series = _compound_cumulative(port_rates)
         cdi_cum_series = _compound_cumulative(cdi_rates)
         ipca_cum_series = _compound_cumulative(ipca_rates)
-        ibov_cum_series = _compound_cumulative(ibov_rates)
-        sp500_cum_series = _compound_cumulative(sp500_rates)
+        ibov_cum_series = _compound_cumulative(ibov_rates) if ibov_available else []
+        sp500_cum_series = _compound_cumulative(sp500_rates) if sp500_available else []
 
         series = [
             {
@@ -402,8 +398,8 @@ class PerformanceService:
                 "portfolio": round(port_cum_series[i], 2),
                 "cdi": round(cdi_cum_series[i], 2),
                 "ipca": round(ipca_cum_series[i], 2),
-                "ibov": round(ibov_cum_series[i], 2),
-                "sp500": round(sp500_cum_series[i], 2),
+                "ibov": round(ibov_cum_series[i], 2) if ibov_available else None,
+                "sp500": round(sp500_cum_series[i], 2) if sp500_available else None,
             }
             for i in range(len(filtered))
         ]
@@ -415,18 +411,35 @@ class PerformanceService:
                 "portfolio_pct": round(port_rates[i] * 100.0, 2),
                 "cdi_pct": round(cdi_rates[i] * 100.0, 2),
                 "ipca_pct": round(ipca_rates[i] * 100.0, 2),
-                "ibov_pct": round(ibov_rates[i] * 100.0, 2),
-                "sp500_pct": round(sp500_rates[i] * 100.0, 2),
+                "ibov_pct": round(ibov_rates[i] * 100.0, 2) if ibov_available else None,
+                "sp500_pct": round(sp500_rates[i] * 100.0, 2) if sp500_available else None,
                 "excess_cdi_pct": round((port_rates[i] - cdi_rates[i]) * 100.0, 2),
             }
             for i in range(len(filtered) - 1, -1, -1)
         ]
 
-        metrics = _compute_risk_metrics(port_rates, cdi_rates, ipca_rates, ibov_rates, labels)
+        metrics = _compute_risk_metrics(
+            port_rates,
+            cdi_rates,
+            ipca_rates,
+            ibov_rates if ibov_available else [0.0 for _ in filtered],
+            labels,
+        )
         n = len(filtered)
         port_total = metrics["total_return_pct"]
 
-        def _bench_summary(key: str, name: str, rates: list[float], source: str) -> dict[str, Any]:
+        def _bench_summary(
+            key: str, name: str, rates: list[float], source: str, *, available: bool = True
+        ) -> dict[str, Any]:
+            if not available:
+                return {
+                    "key": key,
+                    "name": name,
+                    "total_return_pct": None,
+                    "annualized_return_pct": None,
+                    "alpha_pct": None,
+                    "source": "unavailable",
+                }
             cum = (math.prod(1.0 + r for r in rates) - 1.0) * 100.0 if n > 0 else 0.0
             ann = (((1.0 + cum / 100.0) ** (MONTHS_IN_YEAR / n) - 1.0) * 100.0) if n > 0 else 0.0
             return {
@@ -438,14 +451,19 @@ class PerformanceService:
                 "source": source,
             }
 
-        ibov_src = "live" if any(m in live_ibov for m in months) else "estimated"
-        sp500_src = "live" if any(m in live_sp500 for m in months) else "estimated"
+        ibov_src = "live" if ibov_available else "unavailable"
+        sp500_src = "live" if sp500_available else "unavailable"
+        unavailable_benchmarks = [
+            name
+            for name, ok in (("IBOVESPA", ibov_available), ("S&P 500", sp500_available))
+            if filtered and not ok
+        ]
 
         benchmarks = [
             _bench_summary("cdi", f"CDI ({cdi_annual:.2f}% a.a.)", cdi_rates, "configured"),
             _bench_summary("ipca", f"IPCA ({ipca_annual:.2f}% a.a.)", ipca_rates, "configured"),
-            _bench_summary("ibov", "IBOVESPA", ibov_rates, ibov_src),
-            _bench_summary("sp500", "S&P 500", sp500_rates, sp500_src),
+            _bench_summary("ibov", "IBOVESPA", ibov_rates, ibov_src, available=ibov_available),
+            _bench_summary("sp500", "S&P 500", sp500_rates, sp500_src, available=sp500_available),
         ]
 
         return {
@@ -454,6 +472,7 @@ class PerformanceService:
             "months_count": n,
             "metrics": metrics,
             "benchmarks": benchmarks,
+            "unavailable_benchmarks": unavailable_benchmarks,
             "series": series,
             "monthly_table": monthly_table,
             "benchmark_sources": {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -549,12 +550,12 @@ def test_e2e_portfolio_simulator_simplified_and_complete_journey(
     """E2E: Guest runs simplified (%) DCA and complete (Buy/Sell) portfolio simulations."""
     _ = (isolated_db, inline_threadpool)
 
-    async def _empty_bcb(*_args: object, **_kwargs: object) -> list[object]:
-        return []
+    async def _sample_bcb(*_args: object, **_kwargs: object) -> list[tuple[date, float]]:
+        return [(date(2025, 1, 2), 0.05), (date(2025, 6, 2), 0.05)]
 
     monkeypatch.setattr(
         "wealth_watcher.services.simulator_service._fetch_bcb_series",
-        _empty_bcb,
+        _sample_bcb,
     )
     client = AsgiClient(create_app())
     assert client.request("POST", "/api/auth/guest").status_code == 200

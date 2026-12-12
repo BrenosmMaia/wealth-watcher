@@ -36,6 +36,7 @@ from wealth_watcher.core.crypto import generate_dek, hash_password, seal_session
 from wealth_watcher.core.database import get_conn, init_db
 from wealth_watcher.core.guest_store import clear_all_guest_sandboxes
 from wealth_watcher.core.rate_limit import auth_rate_limiter
+from wealth_watcher.core.upstream_http import reset_upstream_state
 from wealth_watcher.repositories import UserRepository
 from wealth_watcher.services import ImporterService, importer_service
 
@@ -569,12 +570,14 @@ def _force_test_database_url() -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def _clear_in_memory_caches() -> Generator[None]:
-    """Ensure every test starts and ends with clean in-memory market/simulator caches."""
+    """Ensure every test starts and ends with clean in-memory caches and upstream state."""
     clear_all_caches()
+    reset_upstream_state(pacing_enabled=False)
     try:
         yield
     finally:
         clear_all_caches()
+        reset_upstream_state(pacing_enabled=False)
 
 
 @pytest.fixture

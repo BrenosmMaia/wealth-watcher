@@ -194,7 +194,8 @@ def test_performance_service_live_fallback_and_controller(
     report = run_coro(svc.get_performance(period="all", http_client=fake_client))
     assert report["months_count"] == 3
     assert report["benchmark_sources"]["ibov"] == "live"
-    assert report["benchmark_sources"]["sp500"] == "estimated"
+    assert report["benchmark_sources"]["sp500"] == "unavailable"
+    assert report["unavailable_benchmarks"] == ["S&P 500"]
     assert len(report["series"]) == 3
     assert len(report["monthly_table"]) == 3
     assert len(report["benchmarks"]) == 4
@@ -205,7 +206,8 @@ def test_performance_service_live_fallback_and_controller(
         lambda **_kw: _FakeAsyncClient(raise_error=True),
     )
     fallback_report = run_coro(svc.get_performance(period="12m"))
-    assert fallback_report["benchmark_sources"]["ibov"] == "estimated"
+    assert fallback_report["benchmark_sources"]["ibov"] == "unavailable"
+    assert fallback_report["unavailable_benchmarks"] == ["IBOVESPA", "S&P 500"]
 
     # Empty evolution branch.
     empty_svc = PerformanceService(portfolio_service=cast(Any, _FakePortfolioService([])))

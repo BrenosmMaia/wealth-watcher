@@ -861,6 +861,76 @@ def test_simulator_cache_and_dca_cashflows() -> None:
 
 
 @pytest.mark.unit
+def test_simulator_bcb_unavailable_errors_and_warnings() -> None:
+    """Verify BCB failures raise ValidationError for CDI/IPCA assets and warn on benchmarks."""
+    service = SimulatorService()
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(429, text="rate limited"))
+        ) as fail_client:
+            clear_simulator_cache()
+            with pytest.raises(ValidationError, match="CDI"):
+                await service.simulate(
+                    SimulatorRequestPayload(
+                        items=[
+                            SimulatorItemPayload(
+                                id="f1",
+                                asset_kind="Renda Fixa",
+                                purchase_date="2025-01-02",
+                                invested_amount=1000.0,
+                                fixed_instrument="CDB",
+                                fixed_indexer="CDI",
+                                fixed_rate=100.0,
+                            )
+                        ]
+                    ),
+                    http_client=fail_client,
+                )
+            with pytest.raises(ValidationError, match="IPCA"):
+                await service.simulate(
+                    SimulatorRequestPayload(
+                        items=[
+                            SimulatorItemPayload(
+                                id="f2",
+                                asset_kind="Renda Fixa",
+                                purchase_date="2025-01-02",
+                                invested_amount=1000.0,
+                                fixed_instrument="CDB",
+                                fixed_indexer="IPCA",
+                                fixed_rate=6.0,
+                            )
+                        ]
+                    ),
+                    http_client=fail_client,
+                )
+            warn_res = await service.simulate(
+                SimulatorRequestPayload(
+                    items=[
+                        SimulatorItemPayload(
+                            id="f3",
+                            asset_kind="Renda Fixa",
+                            purchase_date="2025-01-02",
+                            invested_amount=1000.0,
+                            fixed_instrument="CDB",
+                            fixed_indexer="PRE",
+                            fixed_rate=12.0,
+                        )
+                    ],
+                    include_cdi=True,
+                    include_ibov=True,
+                ),
+                http_client=fail_client,
+            )
+            assert warn_res["benchmarks"]["cdi"] == []
+            assert warn_res["benchmarks"]["ibov"] == []
+            assert len(warn_res["warnings"]) == 2
+
+    asyncio.run(_run())
+    clear_simulator_cache()
+
+
+@pytest.mark.unit
 def test_simulator_portfolio_simplified_and_validations() -> None:
     """Cover simplified (%) portfolio simulation and portfolio validation errors."""
     clear_simulator_cache()
