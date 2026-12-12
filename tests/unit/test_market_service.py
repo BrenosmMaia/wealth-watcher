@@ -93,6 +93,18 @@ def test_individual_fetchers_success_and_error_branches() -> None:
     )
     assert run_coro(_fetch_usd_brl(client_fx)) == 5.72
     clear_market_cache()
+    client_fx_yahoo_fallback = cast(
+        httpx.AsyncClient,
+        _FakeAsyncClient(
+            lambda url: (
+                _FakeResponse(200, {"chart": {"result": [{"meta": {"regularMarketPrice": 5.85}}]}})
+                if "USDBRL" in url
+                else _FakeResponse(404)
+            )
+        ),
+    )
+    assert run_coro(_fetch_usd_brl(client_fx_yahoo_fallback)) == 5.85
+    clear_market_cache()
     assert run_coro(_fetch_usd_brl(client_404)) is None
     assert run_coro(_fetch_usd_brl(client_err)) is None
 
