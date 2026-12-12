@@ -28,17 +28,13 @@ from wealth_watcher.core.crypto import (
     DEK_BYTES,
     VAULT_SALT_BYTES,
     VAULT_VERSION_CURRENT,
-    VAULT_VERSION_LEGACY,
     b64decode_exact,
     b64encode,
-    compute_key_check,
     fake_prelogin_salt,
     generate_invite_code,
     generate_session_token,
     hash_auth_key,
     hash_session_token,
-    legacy_unwrap_dek,
-    legacy_verify_password,
     normalize_invite_code,
     seal_session,
     unseal_session,
@@ -64,7 +60,6 @@ from wealth_watcher.models.schemas import (
     VaultMaterialPayload,
     VaultResetPayload,
     VaultUnlockPayload,
-    VaultUpgradePayload,
 )
 from wealth_watcher.repositories import InviteRepository, SessionRepository, UserRepository
 from wealth_watcher.repositories.user_repository import empty_vault_manifest
@@ -146,9 +141,7 @@ def _validate_vault_material(
     return dek, auth_key, kdf_salt, kdf_params, encrypted_dek, key_check
 
 
-def _parse_kdf_params_json(raw: str | None) -> dict[str, Any]:
-    if not raw:
-        return dict(DEFAULT_KDF_PARAMS)
+def _parse_kdf_params_json(raw: str) -> dict[str, Any]:
     return dict(json.loads(raw))
 
 
@@ -383,12 +376,10 @@ class AuthService:
         email = _normalize_email(payload.email)
         user = self._user_repo.get_by_email(email)
         if user is not None and str(user.get("auth_provider") or "email") == "email":
-            if int(user["vault_version"]) == VAULT_VERSION_LEGACY:
-                return {"vault_version": VAULT_VERSION_LEGACY, "kdf_salt": None, "kdf_params": None}
             return {
                 "vault_version": int(user["vault_version"]),
                 "kdf_salt": b64encode(bytes(user["vault_salt"])),
-                "kdf_params": _parse_kdf_params_json(user.get("kdf_params")),
+                "kdf_params": _parse_kdf_params_json(str(user["kdf_params"])),
             }
         return {
             "vault_version": VAULT_VERSION_CURRENT,
@@ -448,7 +439,7 @@ class AuthService:
         *,
         user_agent: str = "",
     ) -> tuple[dict[str, Any], str]:
-        """Authenticate an email account via v2 ``auth_key`` or legacy v1 password.
+        """Authenticate an email account via client-derived v2 ``auth_key``.
 
         Args:
             payload: Login credentials.
@@ -471,29 +462,6 @@ class AuthService:
         if not user or str(user.get("auth_provider") or "email") != "email":
             raise AuthenticationError("E-mail ou senha inválidos")
 
-        if int(user["vault_version"]) == VAULT_VERSION_LEGACY:
-            if not payload.legacy_password or not legacy_verify_password(
-                payload.legacy_password, user.get("password_hash")
-            ):
-                raise AuthenticationError("E-mail ou senha inválidos")
-            try:
-                legacy_dek = legacy_unwrap_dek(
-                    bytes(user["encrypted_dek"]),
-                    bytes(user["vault_salt"]),
-                    payload.legacy_password,
-                )
-            except ValueError as exc:
-                raise AuthenticationError("Não foi possível desbloquear o cofre") from exc
-            self._user_repo.set_legacy_key_check(int(user["id"]), compute_key_check(legacy_dek))
-            session, cookie_val = self._create_user_session(user, user_agent=user_agent)
-            return {
-                **_session_dict(session),
-                "legacy_dek": b64encode(legacy_dek),
-                "upgrade_required": True,
-            }, cookie_val
-
-        if not payload.auth_key:
-            raise AuthenticationError("E-mail ou senha inválidos")
         try:
             auth_key = b64decode_exact(payload.auth_key, DEK_BYTES)
         except ValueError as exc:
@@ -514,22 +482,20 @@ class AuthService:
             Dictionary with ``vault_version``, ``kdf_salt``, and ``kdf_params``.
         """
         _session, user = self._require_user_session()
-        if int(user["vault_version"]) == VAULT_VERSION_LEGACY:
-            return {"vault_version": VAULT_VERSION_LEGACY, "kdf_salt": None, "kdf_params": None}
         return {
             "vault_version": int(user["vault_version"]),
             "kdf_salt": b64encode(bytes(user["vault_salt"])),
-            "kdf_params": _parse_kdf_params_json(user.get("kdf_params")),
+            "kdf_params": _parse_kdf_params_json(str(user["kdf_params"])),
         }
 
     def unlock_vault(self, payload: VaultUnlockPayload) -> dict[str, Any]:
         """Verify unlock credentials for the active session and return the wrapped DEK.
 
         Args:
-            payload: Client-derived ``auth_key`` (v2) or ``legacy_secret`` (v1).
+            payload: Client-derived ``auth_key``.
 
         Returns:
-            ``{"encrypted_dek": ...}`` for v2, or ``{"legacy_dek": ..., "upgrade_required": True}``.
+            ``{"encrypted_dek": ...}`` for local client unwrapping.
 
         Raises:
             RateLimitError: If per-user unlock attempts exceed the threshold.
@@ -541,28 +507,6 @@ class AuthService:
                 "Muitas tentativas de desbloqueio. Aguarde um minuto e tente novamente."
             )
 
-        if int(user["vault_version"]) == VAULT_VERSION_LEGACY:
-            if not payload.legacy_secret:
-                raise AuthenticationError("Senha ou PIN obrigatório")
-            if (
-                str(user.get("auth_provider") or "email") == "email"
-                and user.get("password_hash")
-                and not legacy_verify_password(payload.legacy_secret, user["password_hash"])
-            ):
-                raise AuthenticationError("Senha ou PIN incorreto")
-            try:
-                legacy_dek = legacy_unwrap_dek(
-                    bytes(user["encrypted_dek"]),
-                    bytes(user["vault_salt"]),
-                    payload.legacy_secret,
-                )
-            except ValueError as exc:
-                raise AuthenticationError("Senha ou PIN incorreto") from exc
-            self._user_repo.set_legacy_key_check(int(user["id"]), compute_key_check(legacy_dek))
-            return {"legacy_dek": b64encode(legacy_dek), "upgrade_required": True}
-
-        if not payload.auth_key:
-            raise AuthenticationError("Chave de autenticação obrigatória")
         try:
             auth_key = b64decode_exact(payload.auth_key, DEK_BYTES)
         except ValueError as exc:
@@ -570,56 +514,6 @@ class AuthService:
         if not verify_auth_key(auth_key, user.get("auth_key_hash")):
             raise AuthenticationError("Senha ou PIN incorreto")
         return {"encrypted_dek": b64encode(bytes(user["encrypted_dek"]))}
-
-    def upgrade_vault(
-        self, payload: VaultUpgradePayload, vault_key_b64: str | None
-    ) -> dict[str, Any]:
-        """Migrate an authenticated user's legacy v1 vault to client-derived v2.
-
-        Args:
-            payload: Client-derived v2 ``VaultMaterial``.
-            vault_key_b64: Existing 32-byte DEK sent in ``X-Vault-Key``.
-
-        Returns:
-            Updated session dictionary with ``vault_unlocked: True`` and ``vault_version: 2``.
-
-        Raises:
-            ValidationError: If the vault is already v2 or material is invalid.
-            AuthenticationError: If the submitted DEK does not match the v1 vault.
-        """
-        session, user = self._require_user_session()
-        if int(user["vault_version"]) != VAULT_VERSION_LEGACY:
-            raise ValidationError("Cofre já está na versão atual")
-
-        dek, auth_key, kdf_salt, kdf_params, encrypted_dek, key_check = _validate_vault_material(
-            payload, vault_key_b64
-        )
-        if not verify_key_check(dek, user.get("key_check")):
-            raise AuthenticationError("Chave do cofre não confere com a conta")
-
-        updated_user = self._user_repo.upgrade_vault_v1_to_v2(
-            user_id=int(user["id"]),
-            dek=dek,
-            vault_salt=kdf_salt,
-            kdf_params=json.dumps(kdf_params),
-            encrypted_dek=encrypted_dek,
-            auth_key_hash=hash_auth_key(auth_key),
-            key_check=key_check,
-        )
-        upgraded_session = UserSession(
-            user_id=int(updated_user["id"]),
-            email=str(updated_user["email"]),
-            name=str(updated_user.get("name") or ""),
-            auth_provider=str(updated_user.get("auth_provider") or "email"),
-            is_guest=False,
-            guest_id=None,
-            is_admin=session.is_admin,
-            dek=dek,
-            vault_version=int(updated_user["vault_version"]),
-            session_hash=session.session_hash,
-            auth_time=session.auth_time,
-        )
-        return _session_dict(upgraded_session)
 
     def reset_vault(self, payload: VaultResetPayload, vault_key_b64: str | None) -> dict[str, Any]:
         """Wipe encrypted portfolio data for a recently Google-authenticated user and init v2.

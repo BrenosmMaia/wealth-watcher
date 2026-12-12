@@ -29,7 +29,6 @@ from wealth_watcher.models.schemas import (
     RegisterPayload,
     VaultResetPayload,
     VaultUnlockPayload,
-    VaultUpgradePayload,
 )
 from wealth_watcher.services import AuthService
 
@@ -144,10 +143,10 @@ def login_email(
     request: Request,
     response: Response,
 ) -> dict[str, Any]:
-    """Authenticate an email account and return its wrapped DEK (or v1 upgrade DEK).
+    """Authenticate an email account and return its wrapped DEK.
 
     Args:
-        payload: Login credentials (``auth_key`` or ``legacy_password``).
+        payload: Login credentials (``auth_key``).
         request: Incoming HTTP request for capturing client metadata.
         response: FastAPI response object for setting the session cookie.
 
@@ -190,10 +189,10 @@ def vault_unlock(payload: VaultUnlockPayload) -> dict[str, Any]:
     """Verify the user's unlock proof and return the wrapped DEK for local unwrapping.
 
     Args:
-        payload: Client-derived ``auth_key`` (v2) or ``legacy_secret`` (v1).
+        payload: Client-derived ``auth_key``.
 
     Returns:
-        ``{"encrypted_dek": ...}`` or ``{"legacy_dek": ..., "upgrade_required": True}``.
+        ``{"encrypted_dek": ...}`` for local unwrapping.
 
     Raises:
         HTTPException: 401 if unauthenticated or proof is incorrect.
@@ -202,28 +201,6 @@ def vault_unlock(payload: VaultUnlockPayload) -> dict[str, Any]:
         return _auth_service.unlock_vault(payload)
     except AuthenticationError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
-
-
-@router.post("/vault/upgrade")
-def vault_upgrade(payload: VaultUpgradePayload, request: Request) -> dict[str, Any]:
-    """Upgrade an authenticated user's legacy v1 vault atomically to v2.
-
-    Args:
-        payload: Client-derived v2 ``VaultMaterial``.
-        request: Incoming HTTP request carrying the existing DEK in ``X-Vault-Key``.
-
-    Returns:
-        Updated session dictionary with ``vault_unlocked: True`` and ``vault_version: 2``.
-
-    Raises:
-        HTTPException: 400 on validation/state error, 401 on auth/key mismatch.
-    """
-    try:
-        return _auth_service.upgrade_vault(payload, request.headers.get("x-vault-key"))
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    except ValidationError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/vault/reset")

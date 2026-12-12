@@ -100,16 +100,6 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  upgradeVault: (payload, vaultKey) =>
-    request('/auth/vault/upgrade', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(vaultKey ? { 'X-Vault-Key': vaultKey } : {}),
-      },
-      body: JSON.stringify(payload),
-    }),
-
   resetVault: (payload, vaultKey) =>
     request('/auth/vault/reset', {
       method: 'POST',

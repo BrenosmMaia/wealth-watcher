@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -17,7 +18,6 @@ import anyio
 import anyio._core._fileio as anyio_fileio
 import openpyxl
 import pytest
-from argon2.low_level import Type, hash_secret_raw
 from fastapi import FastAPI, routing
 from sqlalchemy import text
 from starlette import concurrency
@@ -54,28 +54,30 @@ from wealth_watcher.services import ImporterService, importer_service
 FAST_TEST_KDF_PARAMS: dict[str, Any] = {"alg": "argon2id", "m": 19456, "t": 2, "p": 1}
 
 
+def derive_test_master_key(secret: str, salt: bytes, kdf_params: dict[str, Any]) -> bytes:
+    """Fast deterministic KDF stand-in for browser Argon2id in Python test helpers.
+
+    Returns:
+        32-byte derived master key.
+    """
+    iterations = max(1, int(kdf_params.get("t", 2)))
+    return hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), salt, iterations, dklen=32)
+
+
 def derive_client_vault_material(
     secret: str,
     *,
     dek: bytes | None = None,
     kdf_params: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bytes, bytes]:
-    """Simulate browser-side Argon2id + HKDF + AES-GCM v2 vault material derivation.
+    """Simulate browser-side KDF + HKDF + AES-GCM v2 vault material derivation.
 
     Returns:
         Tuple ``(vault_material_dict, dek_bytes, auth_key_bytes)``.
     """
     params = dict(kdf_params or FAST_TEST_KDF_PARAMS)
     salt = secrets.token_bytes(16)
-    master = hash_secret_raw(
-        secret=secret.encode("utf-8"),
-        salt=salt,
-        time_cost=int(params["t"]),
-        memory_cost=int(params["m"]),
-        parallelism=int(params["p"]),
-        hash_len=32,
-        type=Type.ID,
-    )
+    master = derive_test_master_key(secret, salt, params)
     auth_key = hkdf_sha256(master, b"ww:v2:auth")
     kek = hkdf_sha256(master, b"ww:v2:kek")
     vault_dek = dek if dek is not None else generate_dek()

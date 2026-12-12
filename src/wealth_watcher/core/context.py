@@ -136,9 +136,9 @@ def require_vault_ctx(session: UserSession) -> tuple[int, VaultKeys]:
         Tuple ``(user_id, VaultKeys)`` with request-scoped subkeys.
 
     Raises:
-        VaultLockedError: If the vault key is missing or the vault is still legacy v1.
+        VaultLockedError: If the vault key is missing.
     """
-    if session.user_id is None or session.dek is None or session.vault_version < 2:  # noqa: PLR2004
+    if session.user_id is None or session.dek is None:
         raise VaultLockedError("Cofre criptografado bloqueado; desbloqueie com sua senha ou PIN")
     return session.user_id, derive_vault_keys(session.dek)
 

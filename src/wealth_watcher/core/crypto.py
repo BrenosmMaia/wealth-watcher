@@ -10,9 +10,6 @@ Vault v2 protocol (keys derived in the browser):
 * The DEK is sent per request in the ``X-Vault-Key`` header and is verified against
   ``key_check = HKDF(dek, "ww:v2:check")``. Data is encrypted with domain-separated subkeys
   (``enc`` / ``idx`` / ``manifest``) derived from the DEK.
-
-Legacy v1 helpers (server-side Argon2id of the password) are kept only to unwrap a v1 vault once
-during the one-time upgrade to v2.
 """
 
 from __future__ import annotations
@@ -27,9 +24,6 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerifyMismatchError
-from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -45,13 +39,7 @@ INVITE_CODE_RAW_LEN = 6
 SESSION_TOKEN_BYTES = 32
 PAYLOAD_PAD_BLOCK = 256
 
-VAULT_VERSION_LEGACY = 1
 VAULT_VERSION_CURRENT = 2
-
-LEGACY_ARGON2_TIME_COST = 2
-LEGACY_ARGON2_MEMORY_COST = 19456
-LEGACY_ARGON2_PARALLELISM = 1
-LEGACY_DEK_AAD = b"wealth-watcher-dek-v1"
 
 KDF_ALGORITHM = "argon2id"
 DEFAULT_KDF_PARAMS: dict[str, Any] = {"alg": KDF_ALGORITHM, "m": 65536, "t": 3, "p": 1}
@@ -64,12 +52,6 @@ INFO_IDX = b"ww:v2:idx"
 INFO_MANIFEST = b"ww:v2:manifest"
 INFO_CHECK = b"ww:v2:check"
 INFO_FAKE_SALT = b"ww:v2:prelogin-salt"
-
-_LEGACY_PASSWORD_HASHER = PasswordHasher(
-    time_cost=LEGACY_ARGON2_TIME_COST,
-    memory_cost=LEGACY_ARGON2_MEMORY_COST,
-    parallelism=LEGACY_ARGON2_PARALLELISM,
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,89 +368,6 @@ def compute_manifest_mac(manifest_key: bytes, entries: list[tuple[str, str, byte
     lines = sorted(f"{kind}|{row_key}|{digest.hex()}" for kind, row_key, digest in entries)
     body = ("\n".join(lines)).encode("utf-8")
     return hmac.new(manifest_key, b"ww:v2:manifest\n" + body, hashlib.sha256).hexdigest()
-
-
-def legacy_verify_password(password: str, stored_hash: str | None) -> bool:
-    """Verify a plaintext secret against a legacy v1 Argon2id hash.
-
-    Args:
-        password: Candidate plaintext password.
-        stored_hash: Stored v1 Argon2id hash string.
-
-    Returns:
-        ``True`` if the password matches.
-    """
-    if not stored_hash:
-        return False
-    try:
-        return bool(_LEGACY_PASSWORD_HASHER.verify(stored_hash, password))
-    except (VerifyMismatchError, InvalidHashError):
-        return False
-
-
-def legacy_hash_password(password: str) -> str:
-    """Hash a secret with legacy v1 Argon2id settings (test fixtures only).
-
-    Args:
-        password: Plaintext password.
-
-    Returns:
-        Encoded Argon2id hash string.
-    """
-    return _LEGACY_PASSWORD_HASHER.hash(password)
-
-
-def _legacy_kek(secret: str, salt: bytes) -> bytes:
-    return hash_secret_raw(
-        secret=secret.encode("utf-8"),
-        salt=salt,
-        time_cost=LEGACY_ARGON2_TIME_COST,
-        memory_cost=LEGACY_ARGON2_MEMORY_COST,
-        parallelism=LEGACY_ARGON2_PARALLELISM,
-        hash_len=DEK_BYTES,
-        type=Type.ID,
-    )
-
-
-def legacy_wrap_dek(dek: bytes, secret: str) -> tuple[bytes, bytes]:
-    """Wrap a DEK the v1 way (test fixtures for the upgrade path only).
-
-    Args:
-        dek: 32-byte DEK.
-        secret: Password or PIN.
-
-    Returns:
-        Tuple ``(vault_salt, encrypted_dek)``.
-    """
-    salt = secrets.token_bytes(VAULT_SALT_BYTES)
-    return salt, encrypt_bytes(_legacy_kek(secret, salt), dek, aad=LEGACY_DEK_AAD)
-
-
-def legacy_unwrap_dek(encrypted_dek: bytes, salt: bytes, secret: str) -> bytes:
-    """Unwrap a v1 DEK with the user's password or PIN (one-time upgrade only).
-
-    Args:
-        encrypted_dek: Wrapped v1 DEK blob.
-        salt: Per-user v1 Argon2id salt.
-        secret: Password or PIN.
-
-    Returns:
-        32-byte plaintext DEK.
-    """
-    return decrypt_bytes(_legacy_kek(secret, salt), encrypted_dek, aad=LEGACY_DEK_AAD)
-
-
-def legacy_blind_index(dek: bytes, value: str) -> str:
-    """Compute a v1 blind index keyed directly with the DEK (upgrade/migration only).
-
-    Args:
-        dek: 32-byte DEK.
-        value: Plaintext string.
-
-    Returns:
-        Hex-encoded HMAC-SHA256 digest.
-    """
-    return hmac.new(dek, value.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def seal_session(

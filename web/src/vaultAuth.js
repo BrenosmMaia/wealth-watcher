@@ -7,7 +7,6 @@ import {
   bytesToBase64,
   createVaultMaterial,
   deriveVaultKeys,
-  materialForExistingDek,
   setVaultKey,
   unwrapDek,
   validateNewSecret,
@@ -32,21 +31,10 @@ export async function registerWithPassword({ email, password, name, inviteCode }
   return { ...session, vault_unlocked: true };
 }
 
-/** Authenticates an email account (handles both v2 client-derived and one-time v1 upgrade). */
+/** Authenticates an email account with client-derived v2 vault keys. */
 export async function loginWithPassword({ email, password }, onStage) {
   onStage?.('Consultando parâmetros do cofre…');
   const params = await api.prelogin(email);
-
-  if (params.vault_version === 1) {
-    onStage?.('Autenticando e atualizando cofre…');
-    const res = await api.loginEmail({ email, legacy_password: password });
-    const dekBytes = base64ToBytes(res.legacy_dek);
-    onStage?.('Derivando chave do cofre…');
-    const material = await materialForExistingDek(password, dekBytes);
-    const upgraded = await api.upgradeVault(material, res.legacy_dek);
-    setVaultKey(res.legacy_dek);
-    return { ...upgraded, vault_unlocked: true };
-  }
 
   onStage?.('Derivando chave do cofre…');
   const { authKey, kek } = await deriveVaultKeys(
@@ -66,17 +54,6 @@ export async function loginWithPassword({ email, password }, onStage) {
 export async function unlockActiveVault(secret, onStage) {
   onStage?.('Carregando parâmetros do cofre…');
   const params = await api.getVaultParams();
-
-  if (params.vault_version === 1) {
-    onStage?.('Atualizando cofre para chave local…');
-    const res = await api.unlockVault({ legacy_secret: secret });
-    const dekBytes = base64ToBytes(res.legacy_dek);
-    onStage?.('Derivando chave do cofre…');
-    const material = await materialForExistingDek(secret, dekBytes);
-    const upgraded = await api.upgradeVault(material, res.legacy_dek);
-    setVaultKey(res.legacy_dek);
-    return { ...upgraded, vault_unlocked: true };
-  }
 
   onStage?.('Derivando chave do cofre…');
   const { authKey, kek } = await deriveVaultKeys(

@@ -6,7 +6,7 @@ Developer, contributor, and AI coding agent guide for **Wealth Watcher**.
 
 **Wealth Watcher** is a full-stack Brazilian investment portfolio tracker with client-derived encrypted PostgreSQL vaults (Zero-Knowledge at Rest):
 
-- **Backend**: Python 3.12+, FastAPI, PostgreSQL 16 (SQLAlchemy 2.0 Core + `psycopg` v3 + Alembic), `cryptography` (`AES-256-GCM`), `argon2-cffi` (`Argon2id`), `openpyxl`, `httpx`, managed with **`uv`** (`src/` layout).
+- **Backend**: Python 3.12+, FastAPI, PostgreSQL 16 (SQLAlchemy 2.0 Core + `psycopg` v3 + Alembic), `cryptography` (`AES-256-GCM`, `HKDF`), `openpyxl`, `httpx`, managed with **`uv`** (`src/` layout).
 - **Frontend**: JavaScript (ES modules + React 18 + Vite 6 + Recharts + Lucide, **no TypeScript**), built into `web/dist` and served by FastAPI in production.
 - **Language convention**: Code, identifiers, docstrings, and tests are written in **English**; user-facing UI labels and API error messages are in **Brazilian Portuguese (`pt-BR`)**.
 
@@ -21,7 +21,7 @@ wealth_watcher/
 │   ├── repositories/        # Data access layer (encrypted PostgreSQL vault & guest sandbox routing)
 │   ├── models/              # Domain dataclasses/exceptions (domain.py) & Pydantic DTOs (schemas.py)
 │   └── core/                # Config, crypto, contextvars session, guest sandbox, rate limit, DB engine
-├── migrations/              # Alembic schema migrations (0001_initial_schema, 0002_auth_and_encrypted_vault, 0003_vault_v2_zero_knowledge, 0004_access_metadata)
+├── migrations/              # Alembic schema migrations (0001_initial_schema .. 0005_drop_legacy_v1_columns)
 ├── tests/
 │   ├── conftest.py          # Shared PostgreSQL test fixtures, xlsx factory, socketless AsgiClient
 │   ├── unit/                # Isolated unit tests (@pytest.mark.unit) — must hit 100% coverage alone
