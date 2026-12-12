@@ -112,6 +112,16 @@ export default function DashboardView({
 
   const flowSeries = useMemo(() => evolution.slice(-15), [evolution]);
   const topHoldings = useMemo(() => positions.filter((p) => p.is_open).slice(0, 7), [positions]);
+  const staleMarketPositions = useMemo(
+    () =>
+      positions.filter(
+        (p) =>
+          p.is_open &&
+          p.price_source === 'last_tx' &&
+          ['Ação', 'BDR', 'FII', 'ETF', 'Criptomoeda', 'Moeda'].includes(p.asset_type)
+      ),
+    [positions]
+  );
 
   const unrealizedPos = summary.unrealized_pnl >= 0;
   const totalReturnPos = summary.total_return >= 0;
@@ -119,6 +129,21 @@ export default function DashboardView({
 
   return (
     <>
+      {staleMarketPositions.length > 0 && (
+        <div className="ww-warning-banner" style={{ marginBottom: 16 }}>
+          <div>
+            <strong>Cotações pendentes:</strong> {staleMarketPositions.length} ativo(s) (
+            {staleMarketPositions
+              .slice(0, 3)
+              .map((p) => p.short_name)
+              .join(', ')}
+            {staleMarketPositions.length > 3 ? '…' : ''}) estão usando o preço da última operação
+            por falta de cotação de mercado. Clique em <strong>Atualizar Cotações</strong> ou edite
+            o preço manualmente em Minha Carteira.
+          </div>
+        </div>
+      )}
+
       {/* KPI Grid */}
       <div className="kpi-grid">
         <div className="kpi-card hero">

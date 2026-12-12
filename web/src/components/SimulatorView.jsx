@@ -508,6 +508,14 @@ export default function SimulatorView({ hideValues, notify }) {
               </div>
             </div>
 
+            {simResult?.warnings?.length > 0 && (
+              <div className="ww-warning-banner" style={{ marginBottom: 14 }}>
+                <div>
+                  <strong>Aviso:</strong> {simResult.warnings.join(' · ')}
+                </div>
+              </div>
+            )}
+
             <SimulatorAssetChart
               chartData={chartData}
               resultItems={resultItems}

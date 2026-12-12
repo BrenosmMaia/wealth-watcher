@@ -197,10 +197,27 @@ export default function App() {
       const res = await api.syncMarketPrices();
       setLastSyncResult(res);
       await handleRefresh();
-      if (res.updated_count > 0) {
+      const failedNames = (res.failed || [])
+        .map((f) => f.product)
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(', ');
+      if (res.failed_count > 0 && res.updated_count > 0) {
+        const suffix = failedNames ? ` (${failedNames})` : '';
+        notify(
+          `${res.updated_count} cotações atualizadas, mas ${res.failed_count} falharam${suffix} — mantendo último preço conhecido`,
+          'error'
+        );
+      } else if (res.updated_count > 0) {
         notify(`${res.updated_count} cotações atualizadas com dados de mercado!`, 'success');
+      } else if (res.failed_count > 0) {
+        const suffix = failedNames ? ` (${failedNames})` : '';
+        notify(
+          `Não foi possível atualizar ${res.failed_count} cotação(ões)${suffix} — valores mantidos na última operação`,
+          'error'
+        );
       } else {
-        notify('Sem conexão com provedores de cotação — valores mantidos em fallback', 'error');
+        notify('Cotações e índices verificados!', 'success');
       }
     } catch (err) {
       notify(err.message, 'error');

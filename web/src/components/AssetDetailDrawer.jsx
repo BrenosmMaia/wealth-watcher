@@ -112,6 +112,16 @@ function AssetHistoryChart({ returnHistory, loadingHistory, chartMode, onChangeM
         </div>
       </div>
 
+      {returnHistory?.source === 'ledger' &&
+        ['Ação', 'BDR', 'FII', 'ETF', 'Criptomoeda', 'Moeda'].includes(position.asset_type) && (
+          <div className="ww-warning-banner" style={{ marginBottom: 10 }}>
+            <div>
+              <strong>Cotação histórica indisponível:</strong> exibindo apenas as datas das suas
+              movimentações.
+            </div>
+          </div>
+        )}
+
       {loadingHistory && points.length === 0 ? (
         <div
           style={{

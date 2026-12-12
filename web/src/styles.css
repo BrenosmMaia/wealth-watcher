@@ -1396,3 +1396,20 @@ tbody td.num {
 .ww-datepicker-today-btn:hover:not(:disabled) {
   background: var(--accent-soft);
 }
+
+.ww-warning-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--warning-soft);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  color: var(--text-primary);
+  font-size: 0.83rem;
+  line-height: 1.45;
+}
+
+.ww-warning-banner strong {
+  color: var(--warning);
+}
