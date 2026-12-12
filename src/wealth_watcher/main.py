@@ -51,7 +51,6 @@ RATE_LIMITED_AUTH_PATHS = frozenset(
         "/api/auth/login",
         "/api/auth/register",
         "/api/auth/vault/unlock",
-        "/api/auth/vault/upgrade",
         "/api/auth/vault/reset",
         "/api/auth/google/complete",
     }

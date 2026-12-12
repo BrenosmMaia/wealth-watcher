@@ -1,4 +1,4 @@
-"""Unit tests for v2 Zero-Knowledge vault crypto, sessions, tampering, legacy upgrade, and auth."""
+"""Unit tests for v2 encrypted vault crypto, sessions, tamper detection, and auth."""
 
 from __future__ import annotations
 
@@ -8,11 +8,10 @@ from typing import Any
 
 import httpx
 import pytest
-from argon2.low_level import Type, hash_secret_raw
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from tests.conftest import AsgiClient, derive_client_vault_material
+from tests.conftest import AsgiClient, derive_client_vault_material, derive_test_master_key
 from wealth_watcher import main as main_module
 from wealth_watcher.core import guest_store, rate_limit
 from wealth_watcher.core.config import SESSION_COOKIE_NAME, get_session_secret
@@ -29,7 +28,6 @@ from wealth_watcher.core.context import (
 from wealth_watcher.core.crypto import (
     DEFAULT_KDF_PARAMS,
     PAYLOAD_PAD_BLOCK,
-    VAULT_VERSION_LEGACY,
     b64decode_exact,
     b64encode,
     compute_blind_index,
@@ -47,11 +45,6 @@ from wealth_watcher.core.crypto import (
     hash_auth_key,
     hash_session_token,
     hkdf_sha256,
-    legacy_blind_index,
-    legacy_hash_password,
-    legacy_unwrap_dek,
-    legacy_verify_password,
-    legacy_wrap_dek,
     normalize_invite_code,
     seal_session,
     unseal_session,
@@ -62,7 +55,6 @@ from wealth_watcher.core.crypto import (
 )
 from wealth_watcher.core.database import (
     get_conn,
-    user_allocation_targets_table,
     user_price_overrides_table,
     user_sessions_table,
     user_transactions_table,
@@ -128,30 +120,14 @@ def _unwrap_client_dek(
     secret: str, salt_b64: str, kdf_params: dict[str, Any], enc_b64: str
 ) -> bytes:
     salt = b64decode_exact(salt_b64, 16)
-    master = hash_secret_raw(
-        secret=secret.encode("utf-8"),
-        salt=salt,
-        time_cost=int(kdf_params["t"]),
-        memory_cost=int(kdf_params["m"]),
-        parallelism=int(kdf_params["p"]),
-        hash_len=32,
-        type=Type.ID,
-    )
+    master = derive_test_master_key(secret, salt, kdf_params)
     kek = hkdf_sha256(master, b"ww:v2:kek")
     return decrypt_bytes(kek, b64decode_exact(enc_b64), aad=b"ww:v2:dek")
 
 
 def _derive_client_auth_key(secret: str, salt_b64: str, kdf_params: dict[str, Any]) -> str:
     salt = b64decode_exact(salt_b64, 16)
-    master = hash_secret_raw(
-        secret=secret.encode("utf-8"),
-        salt=salt,
-        time_cost=int(kdf_params["t"]),
-        memory_cost=int(kdf_params["m"]),
-        parallelism=int(kdf_params["p"]),
-        hash_len=32,
-        type=Type.ID,
-    )
+    master = derive_test_master_key(secret, salt, kdf_params)
     return b64encode(hkdf_sha256(master, b"ww:v2:auth"))
 
 
@@ -195,8 +171,8 @@ def test_crypto_keys_kdf_and_padding() -> None:
     assert decrypt_json(keys.enc, jblob, aad=aad) == {"asset": "PETR4", "qty": 100}
 
 
-def test_crypto_legacy_helpers_sessions_and_invites() -> None:
-    """Verify AES-GCM, blind index, manifest MAC, legacy v1 helpers, sealed tokens, and invites."""
+def test_crypto_helpers_sessions_and_invites() -> None:
+    """Verify AES-GCM, blind index, manifest MAC, sealed tokens, and invites."""
     dek = generate_dek()
     keys = derive_vault_keys(dek)
     secret = get_session_secret()
@@ -215,20 +191,9 @@ def test_crypto_legacy_helpers_sessions_and_invites() -> None:
         decrypt_bytes(keys.enc, blob, aad=vault_aad("tx", 8, "row-1"))
 
     assert len(compute_blind_index(keys.idx, "PETR4")) == 64
-    assert len(legacy_blind_index(dek, "PETR4")) == 64
     mac1 = compute_manifest_mac(keys.manifest, [("tx", "a", b"\x01"), ("price", "b", b"\x02")])
     mac2 = compute_manifest_mac(keys.manifest, [("price", "b", b"\x02"), ("tx", "a", b"\x01")])
     assert mac1 == mac2
-
-    pw_hash = legacy_hash_password("StrongPass!123")
-    assert legacy_verify_password("StrongPass!123", pw_hash) is True
-    assert legacy_verify_password("WrongPass", pw_hash) is False
-    assert legacy_verify_password("StrongPass!123", "not-a-hash") is False
-    assert legacy_verify_password("StrongPass!123", None) is False
-    salt, wrapped = legacy_wrap_dek(dek, "my-pin-999")
-    assert legacy_unwrap_dek(wrapped, salt, "my-pin-999") == dek
-    with pytest.raises(ValueError, match="corrompidos"):
-        legacy_unwrap_dek(wrapped, salt, "wrong-pin")
 
     token = seal_session({"state": "abc"}, secret, ttl_seconds=60)
     unsealed = unseal_session(token, secret)
@@ -575,10 +540,14 @@ def test_v2_login_tab_unlock_and_ciphertext_storage(
     assert b"SEGREDOPETR4" not in bytes(raw_blobs[0])
 
     client.request("POST", "/api/auth/logout")
-    assert client.request("POST", "/api/auth/login", json_body={"email": "bad"}).status_code == 400
+    assert (
+        client.request(
+            "POST", "/api/auth/login", json_body={"email": "bad", "auth_key": "a" * 44}
+        ).status_code
+        == 400
+    )
     for body in (
         {"email": "nobody@ww.local", "auth_key": "a" * 44},
-        {"email": "friend@ww.local"},
         {"email": "friend@ww.local", "auth_key": "!" * 44},
         {"email": "friend@ww.local", "auth_key": b64encode(b"x" * 32)},
     ):
@@ -609,7 +578,7 @@ def test_v2_login_tab_unlock_and_ciphertext_storage(
     assert tx_data["total"] == 1
 
     vparams = client.request("GET", "/api/auth/vault/params").json()
-    for bad_unlock in ({}, {"auth_key": "!" * 44}, {"auth_key": b64encode(b"z" * 32)}):
+    for bad_unlock in ({"auth_key": "!" * 44}, {"auth_key": b64encode(b"z" * 32)}):
         assert (
             client.request("POST", "/api/auth/vault/unlock", json_body=bad_unlock).status_code
             == 401
@@ -637,229 +606,6 @@ def test_v2_login_tab_unlock_and_ciphertext_storage(
     guest_client = AsgiClient(app, auto_cookie=False)
     assert guest_client.request("POST", "/api/auth/guest").status_code == 200
     assert guest_client.request("POST", "/api/auth/logout").status_code == 200
-
-
-def test_legacy_v1_to_v2_upgrade_email_and_google(
-    isolated_db: str,
-    inline_threadpool: None,
-) -> None:
-    """Verify transparent one-time upgrade of legacy v1 vaults (transactions, prices, targets)."""
-    _ = isolated_db, inline_threadpool
-    app = main_module.create_app()
-    user_repo = UserRepository()
-
-    legacy_dek = generate_dek()
-    v1_salt, v1_wrapped = legacy_wrap_dek(legacy_dek, "OldPass123!")
-    v1_user = user_repo.create(
-        email="legacy@ww.local",
-        name="Legacy",
-        auth_provider="email",
-        vault_salt=v1_salt,
-        encrypted_dek=v1_wrapped,
-        vault_version=VAULT_VERSION_LEGACY,
-        password_hash=legacy_hash_password("OldPass123!"),
-        is_admin=False,
-    )
-    uid = int(v1_user["id"])
-    v1_aad = f"user:{uid}".encode()
-    with get_conn() as conn:
-        conn.execute(
-            insert(user_transactions_table).values(
-                user_id=uid,
-                payload_enc=encrypt_bytes(
-                    legacy_dek,
-                    b'{"date":"2026-01-10","product":"PETR4","asset_type":"A\xc3\xa7\xc3\xa3o",'
-                    b'"operation":"Aplica\xc3\xa7\xc3\xa3o","institution":"Nubank",'
-                    b'"connection":"","unit_price":30.0,"quantity":10.0,"cost":0.0,'
-                    b'"exchange_rate":0.0,"total_value":300.0,"source_order":0,'
-                    b'"notes":"","fingerprint":"fp-legacy","created_at":"2026-01-10T00:00:00Z"}',
-                    aad=v1_aad,
-                ),
-                fingerprint_mac=legacy_blind_index(legacy_dek, "fp-legacy"),
-            )
-        )
-        conn.execute(
-            insert(user_price_overrides_table).values(
-                user_id=uid,
-                product_mac=legacy_blind_index(legacy_dek, "PETR4"),
-                payload_enc=encrypt_bytes(
-                    legacy_dek,
-                    b'{"product":"PETR4","price":42.5,"source":"manual","updated_at":"2026-02-01"}',
-                    aad=v1_aad,
-                ),
-            )
-        )
-        conn.execute(
-            insert(user_allocation_targets_table).values(
-                user_id=uid,
-                payload_enc=encrypt_bytes(legacy_dek, b'{"A\xc3\xa7\xc3\xa3o":100.0}', aad=v1_aad),
-            )
-        )
-
-    client = AsgiClient(app, auto_cookie=False)
-    pre = client.request("POST", "/api/auth/prelogin", json_body={"email": "legacy@ww.local"})
-    assert pre.json() == {"vault_version": 1, "kdf_salt": None, "kdf_params": None}
-
-    assert (
-        client.request(
-            "POST",
-            "/api/auth/login",
-            json_body={"email": "legacy@ww.local", "legacy_password": "wrong"},
-        ).status_code
-        == 401
-    )
-    login_v1 = client.request(
-        "POST",
-        "/api/auth/login",
-        json_body={"email": "legacy@ww.local", "legacy_password": "OldPass123!"},
-    )
-    assert login_v1.status_code == 200
-    assert login_v1.json()["upgrade_required"] is True
-    assert b64decode_exact(login_v1.json()["legacy_dek"], 32) == legacy_dek
-
-    assert (
-        client.request(
-            "GET", "/api/transactions", headers={"x-vault-key": login_v1.json()["legacy_dek"]}
-        ).status_code
-        == 401
-    )
-    assert client.request("GET", "/api/auth/vault/params").json()["vault_version"] == 1
-    assert (
-        client.request(
-            "POST", "/api/auth/vault/unlock", json_body={"legacy_secret": "wrong"}
-        ).status_code
-        == 401
-    )
-
-    new_mat, _, _ = derive_client_vault_material("OldPass123!", dek=legacy_dek)
-    assert (
-        client.request(
-            "POST",
-            "/api/auth/vault/upgrade",
-            json_body=new_mat,
-            headers={"x-vault-key": b64encode(generate_dek())},
-        ).status_code
-        == 400
-    )
-    wrong_dek = generate_dek()
-    wrong_mat, _, _ = derive_client_vault_material("OldPass123!", dek=wrong_dek)
-    assert (
-        client.request(
-            "POST",
-            "/api/auth/vault/upgrade",
-            json_body=wrong_mat,
-            headers={"x-vault-key": b64encode(wrong_dek)},
-        ).status_code
-        == 401
-    )
-
-    upgraded = client.request(
-        "POST",
-        "/api/auth/vault/upgrade",
-        json_body=new_mat,
-        headers={"x-vault-key": b64encode(legacy_dek)},
-    )
-    assert upgraded.status_code == 200
-    assert upgraded.json()["vault_version"] == 2
-    assert upgraded.json()["vault_unlocked"] is True
-    assert (
-        client.request(
-            "POST",
-            "/api/auth/vault/upgrade",
-            json_body=new_mat,
-            headers={"x-vault-key": b64encode(legacy_dek)},
-        ).status_code
-        == 400
-    )
-
-    hdr = {"x-vault-key": b64encode(legacy_dek)}
-    txs = client.request("GET", "/api/transactions", headers=hdr).json()
-    assert txs["total"] == 1
-    assert txs["transactions"][0]["product"] == "PETR4"
-    assert (
-        client.request("GET", "/api/dashboard", headers=hdr).json()["positions"][0]["current_price"]
-        == 42.5
-    )
-    refreshed_user = user_repo.get_by_id(uid)
-    assert refreshed_user is not None
-    assert refreshed_user["password_hash"] is None
-
-    # Defensive UserRepository.upgrade_vault_v1_to_v2 guard on already-v2 user
-    with pytest.raises(ValidationError, match="versão atual"):
-        user_repo.upgrade_vault_v1_to_v2(
-            user_id=uid,
-            dek=legacy_dek,
-            vault_salt=b"0" * 16,
-            kdf_params="{}",
-            encrypted_dek=b"x" * 60,
-            auth_key_hash="a" * 64,
-            key_check="b" * 64,
-        )
-
-    # Fallback when v2 user row has null kdf_params
-    with get_conn() as conn:
-        conn.execute(update(users_table).where(users_table.c.id == uid).values(kdf_params=None))
-    assert (
-        client.request("GET", "/api/auth/vault/params").json()["kdf_params"] == DEFAULT_KDF_PARAMS
-    )
-
-
-def test_legacy_v1_google_unlock_and_corrupt_upgrade(
-    isolated_db: str,
-    inline_threadpool: None,
-) -> None:
-    """Verify legacy v1 Google unlock, corrupt upgrade ciphertext (409), and corrupt v1 blob."""
-    _ = isolated_db, inline_threadpool
-    app = main_module.create_app()
-    user_repo = UserRepository()
-
-    v1_pin_dek = generate_dek()
-    g_salt, g_wrap = legacy_wrap_dek(v1_pin_dek, "old-pin-123")
-    g_v1 = user_repo.create(
-        email="glegacy@ww.local",
-        name="GLegacy",
-        auth_provider="google",
-        google_sub="g-legacy-sub",
-        vault_salt=g_salt,
-        encrypted_dek=g_wrap,
-        vault_version=VAULT_VERSION_LEGACY,
-        is_admin=False,
-    )
-    g_uid = int(g_v1["id"])
-    g_tok, g_hash = generate_session_token()
-    SessionRepository().create(user_id=g_uid, token_hash=g_hash)
-    g_client = AsgiClient(app, auto_cookie=False)
-    g_client.cookies[SESSION_COOKIE_NAME] = f"u:{g_tok}"
-    assert g_client.request("POST", "/api/auth/vault/unlock", json_body={}).status_code == 401
-    assert (
-        g_client.request(
-            "POST", "/api/auth/vault/unlock", json_body={"legacy_secret": "wrong"}
-        ).status_code
-        == 401
-    )
-    g_unlock = g_client.request(
-        "POST", "/api/auth/vault/unlock", json_body={"legacy_secret": "old-pin-123"}
-    )
-    assert g_unlock.status_code == 200
-    assert g_unlock.json()["upgrade_required"] is True
-
-    with get_conn() as conn:
-        conn.execute(
-            insert(user_transactions_table).values(
-                user_id=g_uid,
-                payload_enc=b"corrupted-v1-ciphertext-blob",
-            )
-        )
-    g_mat, _, _ = derive_client_vault_material("NewGooglePin!9", dek=v1_pin_dek)
-    assert (
-        g_client.request(
-            "POST",
-            "/api/auth/vault/upgrade",
-            json_body=g_mat,
-            headers={"x-vault-key": b64encode(v1_pin_dek)},
-        ).status_code
-        == 409
-    )
 
 
 def test_google_oauth_setup_unlock_and_vault_reset(
@@ -1189,7 +935,7 @@ def test_vault_tamper_detection_in_postgres(
 
     with get_conn() as conn:
         conn.execute(
-            update(users_table).where(users_table.c.id == uid).values(vault_manifest_mac=None)
+            update(users_table).where(users_table.c.id == uid).values(vault_manifest_mac="")
         )
     with pytest.raises(VaultIntegrityError, match="não inicializada"):
         tx_repo.list_chronological()
@@ -1215,7 +961,7 @@ def test_vault_tamper_detection_in_postgres(
         conn.execute(
             update(user_transactions_table)
             .where(user_transactions_table.c.id == tx1["id"])
-            .values(payload_enc=saved_row["payload_enc"], row_uuid=None)
+            .values(payload_enc=saved_row["payload_enc"], row_uuid="")
         )
         update_vault_manifest(conn, uid, keys)
     with pytest.raises(VaultIntegrityError, match="sem identificador"):
@@ -1277,7 +1023,7 @@ def test_auth_edge_guards_and_error_handlers(
     monkeypatch: pytest.MonkeyPatch,
     inline_threadpool: None,
 ) -> None:
-    """Verify duplicate email, Google duplicate, missing user, VaultLockedError, and bad v1 blob."""
+    """Verify duplicate email, Google duplicate, missing user, and VaultLockedError handlers."""
     _ = isolated_db, inline_threadpool
     monkeypatch.delenv("WEALTH_WATCHER_ADMIN_EMAIL", raising=False)
     app = main_module.create_app()
@@ -1290,6 +1036,10 @@ def test_auth_edge_guards_and_error_handlers(
             auth_provider="email",
             vault_salt=b"0" * 16,
             encrypted_dek=b"x" * 32,
+            kdf_params='{"alg":"argon2id","m":65536,"t":3,"p":1}',
+            auth_key_hash="a" * 64,
+            key_check="b" * 64,
+            vault_manifest_mac="c" * 64,
             is_admin=False,
         )
 
@@ -1331,26 +1081,6 @@ def test_auth_edge_guards_and_error_handlers(
     )
     assert anon.request("POST", "/api/auth/guest").status_code == 200
     assert anon.request("GET", "/api/transactions").status_code == 401
-
-    v1_salt, _ = legacy_wrap_dek(generate_dek(), "OldPass123!")
-    user_repo.create(
-        email="badv1@ww.local",
-        name="BadV1",
-        auth_provider="email",
-        vault_salt=v1_salt,
-        encrypted_dek=b"corrupt-v1-blob",
-        vault_version=VAULT_VERSION_LEGACY,
-        password_hash=legacy_hash_password("OldPass123!"),
-        is_admin=False,
-    )
-    assert (
-        anon.request(
-            "POST",
-            "/api/auth/login",
-            json_body={"email": "badv1@ww.local", "legacy_password": "OldPass123!"},
-        ).status_code
-        == 401
-    )
 
 
 def test_rate_limiters_production_startup_proxy_and_healthcheck(

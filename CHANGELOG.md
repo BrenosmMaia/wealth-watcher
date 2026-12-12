@@ -5,6 +5,13 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-12
+
+### Removed
+
+- **Legacy v1 Vault Upgrade Path & `argon2-cffi` Backend Dependency**: Removed all v1 server-side password/DEK helpers (`core/crypto.py`), the one-time `POST /api/auth/vault/upgrade` endpoint and `VaultUpgradePayload` schema, legacy v1 branches in `AuthService` and `web/src/vaultAuth.js`, and the `argon2-cffi` Python dependency now that all accounts are on client-derived v2 vaults.
+- **Obsolete `users.password_hash` Column (`migrations/versions/0005_drop_legacy_v1_columns.py`)**: Dropped `users.password_hash` and enforced `NOT NULL` constraints on v2 vault columns (`users.kdf_params`, `users.auth_key_hash`, `users.key_check`, `users.vault_manifest_mac`, and `user_transactions.row_uuid`).
+
 ## [1.0.0] - 2026-12-12
 
 ### Added

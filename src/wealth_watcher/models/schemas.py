@@ -129,22 +129,16 @@ class RegisterPayload(VaultMaterialPayload):
 
 
 class LoginPayload(BaseModel):
-    """Request body schema for email authentication (v2 ``auth_key`` or legacy v1 password)."""
+    """Request body schema for email authentication using client-derived ``auth_key``."""
 
     email: str = Field(..., min_length=3, max_length=254)
-    auth_key: str | None = Field(default=None, min_length=32, max_length=128)
-    legacy_password: str | None = Field(default=None, min_length=1, max_length=128)
+    auth_key: str = Field(..., min_length=32, max_length=128)
 
 
 class VaultUnlockPayload(BaseModel):
     """Request body schema for unlocking an active session's encrypted vault."""
 
-    auth_key: str | None = Field(default=None, min_length=32, max_length=128)
-    legacy_secret: str | None = Field(default=None, min_length=1, max_length=128)
-
-
-class VaultUpgradePayload(VaultMaterialPayload):
-    """Request body schema for upgrading a legacy v1 vault to client-derived v2."""
+    auth_key: str = Field(..., min_length=32, max_length=128)
 
 
 class VaultResetPayload(VaultMaterialPayload):
