@@ -14,7 +14,9 @@ from wealth_watcher.repositories import PriceRepository, TransactionRepository
 from wealth_watcher.services import market_service
 from wealth_watcher.services.market_service import (
     MarketService,
+    _fetch_coinbase_spot,
     _fetch_coingecko_brl,
+    _fetch_crypto_fallback_brl,
     _fetch_ipca_12m,
     _fetch_selic_cdi,
     _fetch_usd_brl,
@@ -366,3 +368,37 @@ def test_market_service_blocks_url_path_and_query_injection(
     report = run_coro(svc.sync_market_prices())
     assert report["failed"] == [{"product": "../../evil?x=1", "reason": "Ticker inválido"}]
     assert not any("evil" in url for url in called_urls)
+
+
+def test_crypto_coinbase_and_yahoo_usd_fallbacks() -> None:
+    """Verify Coinbase BRL/USD and Yahoo BRL/USD fallback cascade when CoinGecko is rate-limited."""
+
+    def handler(url: str) -> _FakeResponse:
+        if "prices/BTC-BRL/spot" in url:
+            return _FakeResponse(200, {"data": {"amount": "410000.50"}})
+        if "prices/ETH-USD/spot" in url:
+            return _FakeResponse(200, {"data": {"amount": "3000.0"}})
+        if "prices/BAD-BRL/spot" in url:
+            return _FakeResponse(200, {"data": {}})
+        if "prices/ERR-BRL/spot" in url:
+            raise httpx.ConnectError("boom")
+        if "SOL-BRL" in url and "yahoo" in url:
+            return _FakeResponse(
+                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 900}}]}}
+            )
+        if "ADA-USD" in url and "yahoo" in url:
+            return _FakeResponse(
+                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 0.5}}]}}
+            )
+        return _FakeResponse(404)
+
+    client = cast("httpx.AsyncClient", _FakeAsyncClient(handler))
+
+    assert run_coro(_fetch_coinbase_spot(client, "BAD-BRL")) is None
+    assert run_coro(_fetch_coinbase_spot(client, "ERR-BRL")) is None
+    assert run_coro(_fetch_crypto_fallback_brl(client, "BTC", 5.5)) == pytest.approx(410000.5)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "ETH", 5.5)) == pytest.approx(16500.0)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "SOL", 5.5)) == pytest.approx(900.0)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "ADA", 5.5)) == pytest.approx(2.75)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "MISSING", 5.5)) is None
+    assert run_coro(_fetch_crypto_fallback_brl(client, "MISSING", None)) is None

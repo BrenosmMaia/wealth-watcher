@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Cloud-Resilient Crypto Quote Sync**: Added Coinbase Spot (`{ticker}-BRL`, `{ticker}-USD × USD/BRL`) and Yahoo Finance `{ticker}-USD × USD/BRL` fallbacks in `MarketService` so crypto quotes stay accurate on cloud datacenter IPs (e.g. Railway) when CoinGecko rate-limits free requests.
 - **Duplicate Simulator Request**: Fixed a React effect double-fetch in `SimulatorView` that triggered `POST /api/simulator/simulate` twice whenever a new asset was added.
 
 ## [0.5.0] - 2026-12-09

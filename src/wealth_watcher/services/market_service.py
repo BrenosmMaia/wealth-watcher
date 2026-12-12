@@ -163,9 +163,48 @@ async def _fetch_ipca_12m(client: httpx.AsyncClient) -> float | None:
     return None
 
 
+async def _fetch_coinbase_spot(client: httpx.AsyncClient, pair: str) -> float | None:
+    url = f"https://api.coinbase.com/v2/prices/{quote(pair, safe='-')}/spot"
+    try:
+        resp = await client.get(url, timeout=8.0)
+        if resp.status_code != HTTP_OK:
+            return None
+        amount = resp.json().get("data", {}).get("amount")
+        if amount is None:
+            return None
+        price = float(amount)
+        return price if math.isfinite(price) and price > 0 else None
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        logger.debug("Coinbase spot quote unavailable for %s", pair)
+        return None
+
+
+async def _fetch_crypto_fallback_brl(
+    client: httpx.AsyncClient,
+    ticker: str,
+    usd_brl: float | None,
+) -> float | None:
+    cb_brl = await _fetch_coinbase_spot(client, f"{ticker}-BRL")
+    if cb_brl is not None:
+        return cb_brl
+    if usd_brl is not None:
+        cb_usd = await _fetch_coinbase_spot(client, f"{ticker}-USD")
+        if cb_usd is not None:
+            return cb_usd * usd_brl
+    yahoo_brl = await _fetch_yahoo_price(client, f"{ticker}-BRL")
+    if yahoo_brl is not None:
+        return yahoo_brl
+    if usd_brl is not None:
+        yahoo_usd = await _fetch_yahoo_price(client, f"{ticker}-USD")
+        if yahoo_usd is not None:
+            return yahoo_usd * usd_brl
+    return None
+
+
 async def _sync_crypto_quotes(
     client: httpx.AsyncClient,
     open_positions: list[dict[str, Any]],
+    usd_brl: float | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     updated: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
@@ -182,7 +221,7 @@ async def _sync_crypto_quotes(
         if ticker is None:
             failed.append({"product": pos["product"], "reason": "Ticker inválido"})
             continue
-        price = cg_prices.get(ticker) or await _fetch_yahoo_price(client, f"{ticker}-BRL")
+        price = cg_prices.get(ticker) or await _fetch_crypto_fallback_brl(client, ticker, usd_brl)
         if price is not None and math.isfinite(price) and price > 0:
             updated.append({"product": pos["product"], "ticker": ticker, "price": price})
         else:
@@ -272,7 +311,7 @@ class MarketService:
                 benchmarks["usd_brl"] = round(usd_brl, 4)
                 self._settings_repo.upsert_many({"usd_brl": f"{usd_brl:.4f}"})
 
-            crypto_ok, crypto_fail = await _sync_crypto_quotes(client, open_positions)
+            crypto_ok, crypto_fail = await _sync_crypto_quotes(client, open_positions, usd_brl)
             eq_ok, eq_fail = await _sync_equity_and_fx_quotes(client, open_positions, usd_brl)
 
         updated = [*crypto_ok, *eq_ok]
