@@ -45,6 +45,7 @@ const SOURCE_LABELS = {
   live: 'Mercado (Yahoo)',
   configured: 'Taxa configurada',
   estimated: 'Estimado (offline)',
+  unavailable: 'Indisponível',
 };
 
 function formatRatio(value) {
@@ -322,10 +323,20 @@ export default function PerformanceView({ refreshKey }) {
 
   const metrics = data?.metrics || {};
   const benchmarks = data?.benchmarks || [];
+  const unavailableBenchmarks = data?.unavailable_benchmarks || [];
   const series = data?.series || [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {unavailableBenchmarks.length > 0 && (
+        <div className="ww-warning-banner">
+          <div>
+            <strong>Benchmarks indisponíveis no momento:</strong> {unavailableBenchmarks.join(', ')}{' '}
+            não retornaram dados do provedor e foram omitidos do gráfico para evitar valores
+            estimados.
+          </div>
+        </div>
+      )}
       <div
         className="card"
         style={{
@@ -588,10 +599,30 @@ export default function PerformanceView({ refreshKey }) {
                     <td>
                       <strong>{b.name}</strong>
                     </td>
-                    <td className="num">{formatPct(b.total_return_pct, true)}</td>
-                    <td className="num">{formatPct(b.annualized_return_pct, true)}</td>
-                    <td className={`num ${b.alpha_pct >= 0 ? 'text-pos' : 'text-neg'}`}>
-                      <strong>{formatPct(b.alpha_pct, true)}</strong>
+                    <td className="num">
+                      {b.total_return_pct === null || b.total_return_pct === undefined
+                        ? '—'
+                        : formatPct(b.total_return_pct, true)}
+                    </td>
+                    <td className="num">
+                      {b.annualized_return_pct === null || b.annualized_return_pct === undefined
+                        ? '—'
+                        : formatPct(b.annualized_return_pct, true)}
+                    </td>
+                    <td
+                      className={`num ${
+                        b.alpha_pct === null || b.alpha_pct === undefined
+                          ? 'text-muted'
+                          : b.alpha_pct >= 0
+                            ? 'text-pos'
+                            : 'text-neg'
+                      }`}
+                    >
+                      <strong>
+                        {b.alpha_pct === null || b.alpha_pct === undefined
+                          ? '—'
+                          : formatPct(b.alpha_pct, true)}
+                      </strong>
                     </td>
                     <td>
                       <span className="badge badge-neutral">

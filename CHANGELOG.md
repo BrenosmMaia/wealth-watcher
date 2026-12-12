@@ -5,6 +5,21 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-12
+
+### Added
+
+- **Upstream 429 Rate-Limit Protection (`core/upstream_http.py`)**: Added per-provider proactive request pacing (e.g. `0.35s` Yahoo, `1.0s` CoinGecko, `0.30s` BCB/AwesomeAPI, `0.25s` Coinbase), exponential backoff with `Retry-After` support on `429`/`503`, a 60s per-provider cooldown after exhausted `429` responses to avoid extending IP bans, browser-realistic Yahoo Finance headers, and optional `COINGECKO_DEMO_API_KEY` header support.
+- **Explicit Data-Availability Warnings in UI**:
+  - **Partial Quote Sync**: *Atualizar Cotações* now explicitly lists failed assets in an error/warning toast instead of showing a green success message when some quotes fail.
+  - **Pending Market Quotes Banner**: **Visão Geral** highlights open market/crypto/currency assets still priced by their last transaction (`last_tx`).
+  - **Asset Detail Daily History**: Displays an explicit notice when daily market history is unavailable and only ledger dates are shown.
+
+### Changed
+
+- **No Silent Synthetic Benchmarks (`PerformanceService`)**: Removed straight-line synthetic `10.5%`/`12%` fallback curves for **IBOVESPA** and **S&P 500**; unavailable benchmarks are omitted from charts/tables and flagged via `unavailable_benchmarks` in the UI.
+- **Strict BCB Validation & Benchmark Warnings (`SimulatorService`)**: Simulating `% CDI` or `IPCA+` assets now raises a clear `ValidationError` when official BCB series are unavailable instead of falling back to fixed rates; unavailable optional benchmarks (`CDI`/`Ibovespa`) are omitted with explicit `warnings` shown in the UI.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

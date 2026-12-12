@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 
+import httpx
 import pytest
 
 from wealth_watcher.core.cache import (
@@ -15,6 +17,13 @@ from wealth_watcher.core.cache import (
     clear_all_caches,
 )
 from wealth_watcher.core.logging_utils import log_upstream_error
+from wealth_watcher.core.upstream_http import (
+    _is_loop_running,
+    get_coingecko_headers,
+    reset_upstream_state,
+    upstream_get,
+    upstream_get_json,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -119,3 +128,152 @@ def test_log_upstream_error_formats_status_and_exception(caplog: pytest.LogCaptu
         caplog.records[0].message
     )
     assert "provider=yahoo target=PETR4.SA error=timeout" in caplog.records[1].message
+
+
+def test_upstream_http_pacing_retry_after_and_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify upstream_get pacing, 429/503 retries with Retry-After, and rate-limit cooldown."""
+    assert not _is_loop_running()
+
+    monkeypatch.delenv("COINGECKO_DEMO_API_KEY", raising=False)
+    assert get_coingecko_headers() == {}
+    monkeypatch.setenv("COINGECKO_DEMO_API_KEY", "demo-key-123")
+    assert get_coingecko_headers() == {"x-cg-demo-api-key": "demo-key-123"}
+
+    test_logger = logging.getLogger("wealth_watcher.test_upstream_http")
+    slept: list[float] = []
+    now = [100.0]
+
+    async def _fake_sleep(delay: float) -> None:
+        slept.append(delay)
+        now[0] += delay
+
+    attempts = {"n": 0}
+
+    def retry_handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        url = str(request.url)
+        if "retry-ok" in url:
+            if attempts["n"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "1.5"}, text="slow down")
+            if attempts["n"] == 2:
+                return httpx.Response(503, headers={"Retry-After": "not-a-number"}, text="busy")
+            return httpx.Response(200, json={"ok": True})
+        if "always-429" in url:
+            return httpx.Response(429, text="rate limited")
+        if "net-err" in url:
+            raise httpx.ConnectError("offline")
+        if "bad-json" in url:
+            return httpx.Response(200, text="<html>not json</html>")
+        return httpx.Response(200, json={"ok": True})
+
+    async def _run() -> None:
+        reset_upstream_state(pacing_enabled=True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(retry_handler)) as client:
+            # 1. Proactive pacing between two rapid calls to the same provider
+            r1 = await upstream_get(
+                client,
+                "https://example.com/ok1",
+                provider="yahoo",
+                target="PETR4",
+                logger=test_logger,
+                clock=lambda: now[0],
+                sleeper=_fake_sleep,
+            )
+            r2 = await upstream_get(
+                client,
+                "https://example.com/ok2",
+                provider="yahoo",
+                target="VALE3",
+                logger=test_logger,
+                clock=lambda: now[0],
+                sleeper=_fake_sleep,
+            )
+            assert r1 is not None
+            assert r2 is not None
+            assert any(d > 0 for d in slept)
+
+            # 2. Retry on 429 (with numeric Retry-After) and 503 (invalid Retry-After -> backoff)
+            attempts["n"] = 0
+            r_rec = await upstream_get(
+                client,
+                "https://example.com/retry-ok",
+                provider="unknown-no-pace",
+                target="SYM",
+                logger=test_logger,
+                max_retries=2,
+                clock=lambda: now[0],
+                sleeper=_fake_sleep,
+            )
+            assert r_rec is not None
+            assert attempts["n"] == 3
+            assert 1.5 in slept
+
+            # 3. Exhausted 429 activates provider cooldown; next call short-circuits immediately
+            attempts["n"] = 0
+            r_fail = await upstream_get(
+                client,
+                "https://example.com/always-429",
+                provider="coingecko",
+                target="btc",
+                logger=test_logger,
+                max_retries=1,
+                clock=lambda: now[0],
+                sleeper=_fake_sleep,
+            )
+            assert r_fail is None
+            calls_after_exhaust = attempts["n"]
+            r_cool = await upstream_get(
+                client,
+                "https://example.com/always-429",
+                provider="coingecko",
+                target="eth",
+                logger=test_logger,
+                clock=lambda: now[0],
+                sleeper=_fake_sleep,
+            )
+            assert r_cool is None
+            assert attempts["n"] == calls_after_exhaust
+
+            # 4. Network error returns None gracefully
+            r_net = await upstream_get(
+                client,
+                "https://example.com/net-err",
+                provider="bcb",
+                target="sgs.12",
+                logger=test_logger,
+                clock=lambda: now[0],
+                sleeper=_fake_sleep,
+            )
+            assert r_net is None
+
+            # 5. upstream_get_json decodes JSON, returns None on HTTP error or invalid JSON
+            assert await upstream_get_json(
+                client,
+                "https://example.com/ok1",
+                provider="unknown-no-pace",
+                target="ok",
+                logger=test_logger,
+            ) == {"ok": True}
+            assert (
+                await upstream_get_json(
+                    client,
+                    "https://example.com/net-err",
+                    provider="unknown-no-pace",
+                    target="err",
+                    logger=test_logger,
+                )
+                is None
+            )
+            assert (
+                await upstream_get_json(
+                    client,
+                    "https://example.com/bad-json",
+                    provider="unknown-no-pace",
+                    target="bad-json",
+                    logger=test_logger,
+                )
+                is None
+            )
+
+    asyncio.run(_run())
+    reset_upstream_state(pacing_enabled=False)

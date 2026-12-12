@@ -15,7 +15,7 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, DateRangeCache
-from wealth_watcher.core.logging_utils import log_upstream_error
+from wealth_watcher.core.upstream_http import upstream_get_json
 from wealth_watcher.models.domain import AssetState, ValidationError
 from wealth_watcher.models.schemas import (
     PortfolioSimulationRequestPayload,
@@ -24,7 +24,7 @@ from wealth_watcher.models.schemas import (
 )
 from wealth_watcher.repositories import SettingsRepository
 
-from .market_service import B3_TICKER_RE, HTTP_OK, YAHOO_HEADERS, _sanitize_yahoo_symbol
+from .market_service import B3_TICKER_RE, YAHOO_HEADERS, _sanitize_yahoo_symbol
 from .portfolio_math import OPEN_EPSILON, estimate_asset_value, extract_ticker, parse_iso_date
 from .portfolio_service import PortfolioService, _apply_transaction
 
@@ -195,59 +195,49 @@ async def _fetch_yahoo_history(
         datetime.combine(end + timedelta(days=2), datetime.min.time(), tzinfo=UTC).timestamp()
     )
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(safe_symbol, safe='')}"
-    try:
-        resp = await client.get(
-            url,
-            params={"period1": period1, "period2": period2, "interval": "1d"},
-            headers=YAHOO_HEADERS,
-            timeout=HTTP_TIMEOUT_SECONDS,
-        )
-        if resp.status_code != HTTP_OK:
-            log_upstream_error(
-                logger,
-                provider="yahoo-history",
-                target=safe_symbol,
-                status_code=resp.status_code,
-                error=getattr(resp, "text", ""),
-            )
-            return None
-        results = resp.json().get("chart", {}).get("result") or []
-        result = results[0] if results else None
-        if result is None:
-            return None
-        currency = str(result.get("meta", {}).get("currency") or "BRL").upper()
-        timestamps = result.get("timestamp") or []
-        quotes = (result.get("indicators", {}).get("quote") or [{}])[0]
-        closes = quotes.get("close") or []
-        adj_list = (result.get("indicators", {}).get("adjclose") or [{}])[0].get("adjclose") or []
-
-        by_day: dict[str, tuple[float, float]] = {}
-        for idx, ts in enumerate(timestamps):
-            raw_close = closes[idx] if idx < len(closes) else None
-            raw_adj = adj_list[idx] if idx < len(adj_list) else raw_close
-            if raw_close is None:
-                continue
-            close_val = float(raw_close)
-            adj_val = float(raw_adj) if raw_adj is not None else close_val
-            if not (
-                math.isfinite(close_val)
-                and math.isfinite(adj_val)
-                and close_val > 0
-                and adj_val > 0
-            ):
-                continue
-            day_iso = datetime.fromtimestamp(int(ts), tz=UTC).date().isoformat()
-            by_day[day_iso] = (close_val, adj_val)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
-        log_upstream_error(logger, provider="yahoo-history", target=safe_symbol, error=exc)
+    data = await upstream_get_json(
+        client,
+        url,
+        provider="yahoo-history",
+        target=safe_symbol,
+        logger=logger,
+        params={"period1": period1, "period2": period2, "interval": "1d"},
+        headers=YAHOO_HEADERS,
+        request_timeout=HTTP_TIMEOUT_SECONDS,
+    )
+    if not isinstance(data, dict):
         return None
-    else:
-        rows = [(day, vals[0], vals[1]) for day, vals in sorted(by_day.items())]
-        result_tuple: tuple[str, list[tuple[str, float, float]]] | None = None
-        if rows:
-            result_tuple = (currency, rows)
-            _yahoo_history_cache.set_range(safe_symbol, start, end, result_tuple)
-        return result_tuple
+    results = data.get("chart", {}).get("result") or []
+    result = results[0] if results else None
+    if result is None:
+        return None
+    currency = str(result.get("meta", {}).get("currency") or "BRL").upper()
+    timestamps = result.get("timestamp") or []
+    quotes = (result.get("indicators", {}).get("quote") or [{}])[0]
+    closes = quotes.get("close") or []
+    adj_list = (result.get("indicators", {}).get("adjclose") or [{}])[0].get("adjclose") or []
+
+    by_day: dict[str, tuple[float, float]] = {}
+    for idx, ts in enumerate(timestamps):
+        raw_close = closes[idx] if idx < len(closes) else None
+        raw_adj = adj_list[idx] if idx < len(adj_list) else raw_close
+        if raw_close is None:
+            continue
+        close_val = float(raw_close)
+        adj_val = float(raw_adj) if raw_adj is not None else close_val
+        if not (
+            math.isfinite(close_val) and math.isfinite(adj_val) and close_val > 0 and adj_val > 0
+        ):
+            continue
+        day_iso = datetime.fromtimestamp(int(ts), tz=UTC).date().isoformat()
+        by_day[day_iso] = (close_val, adj_val)
+
+    rows = [(day, vals[0], vals[1]) for day, vals in sorted(by_day.items())]
+    result_tuple: tuple[str, list[tuple[str, float, float]]] | None = None
+    if rows:
+        result_tuple = (currency, rows)
+        _yahoo_history_cache.set_range(safe_symbol, start, end, result_tuple)
+    return result_tuple
 
 
 async def _fetch_bcb_series(
@@ -265,34 +255,26 @@ async def _fetch_bcb_series(
     while window_start <= end:
         window_end = min(window_start + timedelta(days=BCB_MAX_WINDOW_DAYS), end)
         url = f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{series_id}/dados"
-        try:
-            resp = await client.get(
-                url,
-                params={
-                    "formato": "json",
-                    "dataInicial": window_start.strftime("%d/%m/%Y"),
-                    "dataFinal": window_end.strftime("%d/%m/%Y"),
-                },
-                timeout=HTTP_TIMEOUT_SECONDS,
-            )
-            if resp.status_code != HTTP_OK:
-                log_upstream_error(
-                    logger,
-                    provider="bcb",
-                    target=f"sgs.{series_id}",
-                    status_code=resp.status_code,
-                    error=getattr(resp, "text", ""),
-                )
-                return []
-            payload = resp.json()
-            for item in payload:
-                day = datetime.strptime(str(item["data"]), "%d/%m/%Y").replace(tzinfo=UTC).date()
-                val = float(str(item["valor"]).replace(",", "."))
-                if math.isfinite(val):
-                    rows.append((day, val))
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            log_upstream_error(logger, provider="bcb", target=f"sgs.{series_id}", error=exc)
+        payload = await upstream_get_json(
+            client,
+            url,
+            provider="bcb",
+            target=f"sgs.{series_id}",
+            logger=logger,
+            params={
+                "formato": "json",
+                "dataInicial": window_start.strftime("%d/%m/%Y"),
+                "dataFinal": window_end.strftime("%d/%m/%Y"),
+            },
+            request_timeout=HTTP_TIMEOUT_SECONDS,
+        )
+        if not isinstance(payload, list):
             return []
+        for item in payload:
+            day = datetime.strptime(str(item["data"]), "%d/%m/%Y").replace(tzinfo=UTC).date()
+            val = float(str(item["valor"]).replace(",", "."))
+            if math.isfinite(val):
+                rows.append((day, val))
         window_start = window_end + timedelta(days=1)
     rows.sort(key=lambda pair: pair[0])
     if rows:
@@ -845,6 +827,62 @@ def _group_complete_transactions(
     return list(grouped.values()), dict(portfolio_flows), earliest_date
 
 
+def _require_bcb_data(
+    *,
+    asset_needs_cdi: bool,
+    asset_needs_ipca: bool,
+    cdi_daily: list[tuple[date, float]],
+    ipca_monthly: list[tuple[date, float]],
+) -> None:
+    """Raise ``ValidationError`` when required official BCB series could not be fetched."""
+    if asset_needs_cdi and not cdi_daily:
+        raise ValidationError(
+            "Série oficial do CDI (Banco Central) indisponível no momento. "
+            "Tente novamente em instantes."
+        )
+    if asset_needs_ipca and not ipca_monthly:
+        raise ValidationError(
+            "Série oficial do IPCA (Banco Central) indisponível no momento. "
+            "Tente novamente em instantes."
+        )
+
+
+def _assemble_optional_benchmarks(
+    *,
+    start: date,
+    end: date,
+    include_cdi: bool,
+    include_ibov: bool,
+    cdi_daily: list[tuple[date, float]],
+    ibov_res: tuple[str, list[tuple[str, float, float]]] | None,
+    cashflows: dict[date, float],
+) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
+    """Build requested optional benchmarks or record clear warnings when upstream data is absent."""
+    benchmarks: dict[str, list[dict[str, Any]]] = {}
+    warnings: list[str] = []
+    if include_cdi:
+        if cdi_daily:
+            benchmarks["cdi"] = _build_cdi_benchmark(start, end, cdi_daily, cashflows=cashflows)
+        else:
+            benchmarks["cdi"] = []
+            warnings.append(
+                "Benchmark CDI indisponível no momento (Banco Central sem resposta) — "
+                "linha omitida."
+            )
+    if include_ibov:
+        if ibov_res is not None:
+            benchmarks["ibov"] = _build_ibov_benchmark(
+                ibov_res[1], start.isoformat(), cashflows=cashflows
+            )
+        else:
+            benchmarks["ibov"] = []
+            warnings.append(
+                "Benchmark Ibovespa indisponível no momento (Yahoo Finance sem resposta) — "
+                "linha omitida."
+            )
+    return benchmarks, warnings
+
+
 class SimulatorService:
     """Service computing historical single-asset return curves and benchmarks."""
 
@@ -1001,7 +1039,7 @@ class SimulatorService:
             parsed_dates.append(_parse_purchase_date(item.purchase_date))
 
         earliest_date = min(parsed_dates)
-        needs_cdi = payload.include_cdi or any(
+        asset_needs_cdi = any(
             (item.asset_kind == "Renda Fixa" and item.fixed_indexer.strip().upper() == "CDI")
             or (
                 item.asset_kind == "Tesouro Direto"
@@ -1009,6 +1047,7 @@ class SimulatorService:
             )
             for item in payload.items
         )
+        needs_cdi = payload.include_cdi or asset_needs_cdi
         needs_ipca = any(
             (item.asset_kind == "Renda Fixa" and item.fixed_indexer.strip().upper() == "IPCA")
             or (
@@ -1072,6 +1111,12 @@ class SimulatorService:
                 [_fetch_item_series(idx) for idx in market_indices]
             )
             cdi_daily, ipca_monthly, ibov_res = await _fetch_benchmarks()
+            _require_bcb_data(
+                asset_needs_cdi=asset_needs_cdi,
+                asset_needs_ipca=needs_ipca,
+                cdi_daily=cdi_daily,
+                ipca_monthly=ipca_monthly,
+            )
             market_by_idx = {idx: (lbl, rows) for idx, lbl, rows in market_resolved}
 
             results: list[dict[str, Any]] = []
@@ -1098,21 +1143,17 @@ class SimulatorService:
                 first_item.invested_amount,
                 float(first_item.monthly_contribution or 0.0),
             )
-            benchmarks: dict[str, list[dict[str, Any]]] = {}
-            if payload.include_cdi:
-                benchmarks["cdi"] = _build_cdi_benchmark(
-                    earliest_date, today, cdi_daily, cashflows=bench_flows
-                )
-            if payload.include_ibov:
-                benchmarks["ibov"] = (
-                    _build_ibov_benchmark(
-                        ibov_res[1], earliest_date.isoformat(), cashflows=bench_flows
-                    )
-                    if ibov_res is not None
-                    else []
-                )
+            benchmarks, warnings = _assemble_optional_benchmarks(
+                start=earliest_date,
+                end=today,
+                include_cdi=payload.include_cdi,
+                include_ibov=payload.include_ibov,
+                cdi_daily=cdi_daily,
+                ibov_res=ibov_res,
+                cashflows=bench_flows,
+            )
 
-            return {"items": results, "benchmarks": benchmarks}
+            return {"items": results, "benchmarks": benchmarks, "warnings": warnings}
 
         if http_client is not None:
             return await _run(http_client)
@@ -1193,11 +1234,12 @@ class SimulatorService:
                 )
             )
 
-        needs_cdi = payload.include_cdi or any(
+        asset_needs_cdi = any(
             (it.asset_kind == "Renda Fixa" and it.fixed_indexer.strip().upper() == "CDI")
             or (it.asset_kind == "Tesouro Direto" and it.treasury_bond.strip() == "Tesouro Selic")
             for it in items
         )
+        needs_cdi = payload.include_cdi or asset_needs_cdi
         needs_ipca = any(
             (it.asset_kind == "Renda Fixa" and it.fixed_indexer.strip().upper() == "IPCA")
             or (it.asset_kind == "Tesouro Direto" and it.treasury_bond.strip() == "Tesouro IPCA+")
@@ -1241,6 +1283,12 @@ class SimulatorService:
         cdi_daily = await _fetch_cdi()
         ipca_monthly = await _fetch_ipca()
         ibov_res = await _fetch_ibov()
+        _require_bcb_data(
+            asset_needs_cdi=asset_needs_cdi,
+            asset_needs_ipca=needs_ipca,
+            cdi_daily=cdi_daily,
+            ipca_monthly=ipca_monthly,
+        )
         market_by_idx = {idx: (lbl, rows) for idx, lbl, rows in market_resolved}
 
         asset_curves: list[dict[str, Any]] = []
@@ -1269,21 +1317,22 @@ class SimulatorService:
         bench_flows = _build_dca_cashflows(
             start, today, float(payload.initial_amount), float(payload.monthly_contribution)
         )
-        benchmarks: dict[str, list[dict[str, Any]]] = {}
-        if payload.include_cdi:
-            benchmarks["cdi"] = _build_cdi_benchmark(start, today, cdi_daily, cashflows=bench_flows)
-        if payload.include_ibov:
-            benchmarks["ibov"] = (
-                _build_ibov_benchmark(ibov_res[1], start.isoformat(), cashflows=bench_flows)
-                if ibov_res is not None
-                else []
-            )
+        benchmarks, warnings = _assemble_optional_benchmarks(
+            start=start,
+            end=today,
+            include_cdi=payload.include_cdi,
+            include_ibov=payload.include_ibov,
+            cdi_daily=cdi_daily,
+            ibov_res=ibov_res,
+            cashflows=bench_flows,
+        )
         return {
             "mode": "simplified",
             "summary": summary,
             "points": points,
             "assets": breakdown,
             "benchmarks": benchmarks,
+            "warnings": warnings,
         }
 
     async def _simulate_complete_portfolio(
@@ -1297,9 +1346,8 @@ class SimulatorService:
         today = datetime.now(tz=UTC).date()
         group_list, portfolio_flows, earliest_date = _group_complete_transactions(payload, today)
 
-        needs_cdi = payload.include_cdi or any(
-            g["meta"].get("indexer") == "CDI" for g in group_list
-        )
+        asset_needs_cdi = any(g["meta"].get("indexer") == "CDI" for g in group_list)
+        needs_cdi = payload.include_cdi or asset_needs_cdi
         needs_ipca = any(g["meta"].get("indexer") == "IPCA" for g in group_list)
 
         async def _fetch_cdi() -> list[tuple[date, float]]:
@@ -1342,6 +1390,12 @@ class SimulatorService:
         cdi_daily = await _fetch_cdi()
         ipca_monthly = await _fetch_ipca()
         ibov_res = await _fetch_ibov()
+        _require_bcb_data(
+            asset_needs_cdi=asset_needs_cdi,
+            asset_needs_ipca=needs_ipca,
+            cdi_daily=cdi_daily,
+            ipca_monthly=ipca_monthly,
+        )
         market_by_idx = {idx: (lbl, rows) for idx, lbl, rows in market_resolved}
 
         asset_curves: list[dict[str, Any]] = []
@@ -1375,25 +1429,22 @@ class SimulatorService:
             )
 
         points, summary, breakdown = _consolidate_asset_curves(asset_curves)
-        benchmarks: dict[str, list[dict[str, Any]]] = {}
-        if payload.include_cdi:
-            benchmarks["cdi"] = _build_cdi_benchmark(
-                earliest_date, today, cdi_daily, cashflows=portfolio_flows
-            )
-        if payload.include_ibov:
-            benchmarks["ibov"] = (
-                _build_ibov_benchmark(
-                    ibov_res[1], earliest_date.isoformat(), cashflows=portfolio_flows
-                )
-                if ibov_res is not None
-                else []
-            )
+        benchmarks, warnings = _assemble_optional_benchmarks(
+            start=earliest_date,
+            end=today,
+            include_cdi=payload.include_cdi,
+            include_ibov=payload.include_ibov,
+            cdi_daily=cdi_daily,
+            ibov_res=ibov_res,
+            cashflows=portfolio_flows,
+        )
         return {
             "mode": "complete",
             "summary": summary,
             "points": points,
             "assets": breakdown,
             "benchmarks": benchmarks,
+            "warnings": warnings,
         }
 
     async def _fetch_asset_daily_prices(

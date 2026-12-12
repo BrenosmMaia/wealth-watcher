@@ -902,6 +902,14 @@ function PortfolioResultPanel({
           </div>
         </div>
 
+        {result?.warnings?.length > 0 && (
+          <div className="ww-warning-banner" style={{ marginBottom: 14 }}>
+            <div>
+              <strong>Aviso:</strong> {result.warnings.join(' · ')}
+            </div>
+          </div>
+        )}
+
         {chartData.length === 0 ? (
           <div
             style={{
