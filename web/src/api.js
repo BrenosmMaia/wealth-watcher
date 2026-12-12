@@ -256,6 +256,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  runPortfolioSimulation: (payload) =>
+    request('/simulator/portfolio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   getAssetReturnHistory: (product) =>
     request(`/simulator/asset-history?product=${encodeURIComponent(product)}`),
 };

@@ -5,6 +5,28 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+
+- **Recurring Contributions (DCA) in Simulator**: Added optional monthly contribution (`Aporte Mensal — DCA`) support to single-asset and simplified portfolio simulations, replicating the exact monthly cash flow across **CDI** and **Ibovespa** benchmarks for fair comparisons.
+- **Full Portfolio Simulator (`POST /api/simulator/portfolio`)**: Added the **Simular Carteira** sub-tab inside **Simulador** with two modes:
+  - **Simplificada (Alocação %)**: Buy & Hold simulation from a start date, initial deposit, optional monthly DCA, and percentage weights (with live 100% progress bar and *"Distribuir igualmente"* helper).
+  - **Completa (Planilha R$)**: Inline editable spreadsheet of dated `Compra`/`Venda` entries in BRL (auto-calculating quantities from historical prices), consolidated KPIs, `%` vs. `R$` chart (with dashed **Total Aportado** line), benchmarks, final asset breakdown table, and `localStorage` persistence.
+- **Custom Theme-Aware DatePicker**: Added a reusable `DatePicker` component (`DD/MM/AAAA`, quick month/year dropdowns, *"Hoje"* shortcut, viewport-aware positioning) replacing native browser date inputs across the app.
+- **Wealth Watcher Brand Logo**: Created vector SVG icon (`web/public/logo.svg`) and applied it as the browser favicon, sidebar brand icon, and login screen logo.
+
+### Changed
+
+- **Unified Bounded In-Memory Cache (`core/cache.py`)**: Replaced ad-hoc cache dicts with thread-safe, LRU-bounded `TTLCache` and superset `DateRangeCache` primitives across the backend — **1 hour TTL** for historical Yahoo/BCB daily series (reusing wider cached date windows on narrower queries), monthly benchmarks (`^BVSP`, `^GSPC`), and B3 `*11` metadata; **30 minutes TTL** for hot live quotes, crypto BRL prices, macro indicators (`USD/BRL`, CDI, IPCA), and asset search autocomplete (with frontend auto-sync aligned to 30 min) + concurrent fetching (`asyncio.gather`) in `SimulatorService`.
+- **Structured Upstream API Warning Logs (`core/logging_utils.py`)**: All external API calls (Yahoo Finance, CoinGecko, Coinbase, AwesomeAPI, BCB) now emit single-line `WARNING` logs with provider, public symbol/series, HTTP status code, and truncated error details on non-200 responses or network/parse exceptions.
+- **Login Screen Copy**: Simplified login subtitle to *"Carteira Inteligente · Privacidade Total"* and clarified encryption notice copy (*"antes de ir para o banco de dados"*).
+
+### Fixed
+
+- **Cloud-Resilient Crypto Quote Sync**: Added Coinbase Spot (`{ticker}-BRL`, `{ticker}-USD × USD/BRL`) and Yahoo Finance `{ticker}-USD × USD/BRL` fallbacks in `MarketService` so crypto quotes stay accurate on cloud datacenter IPs (e.g. Railway) when CoinGecko rate-limits free requests.
+- **Duplicate Simulator Request**: Fixed a React effect double-fetch in `SimulatorView` that triggered `POST /api/simulator/simulate` twice whenever a new asset was added.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

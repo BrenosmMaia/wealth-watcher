@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="ww-bg" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5B5CF6" />
+      <stop offset="100%" stop-color="#4845E5" />
+    </linearGradient>
+    <linearGradient id="ww-accent" x1="352" y1="214" x2="438" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#ww-bg)" />
+  <!-- Left descending arm of first W -->
+  <polygon points="92,190 144,190 198,294 172,340" fill="#FFFFFF" />
+  <!-- Rising diagonal bar of first W -->
+  <polygon points="184,362 284,190 332,190 212,396" fill="#FFFFFF" />
+  <!-- Second V body -->
+  <polygon points="274,264 300,220 342,298 378,236 428,224 342,374" fill="#FFFFFF" />
+  <!-- Emerald upward growth tip -->
+  <polygon points="374,218 416,138 450,124 456,162 430,206" fill="url(#ww-accent)" />
+</svg>

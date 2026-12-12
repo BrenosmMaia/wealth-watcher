@@ -14,11 +14,14 @@ from wealth_watcher.repositories import PriceRepository, TransactionRepository
 from wealth_watcher.services import market_service
 from wealth_watcher.services.market_service import (
     MarketService,
+    _fetch_coinbase_spot,
     _fetch_coingecko_brl,
+    _fetch_crypto_fallback_brl,
     _fetch_ipca_12m,
     _fetch_selic_cdi,
     _fetch_usd_brl,
     _fetch_yahoo_price,
+    clear_market_cache,
 )
 
 pytestmark = pytest.mark.unit
@@ -89,13 +92,29 @@ def test_individual_fetchers_success_and_error_branches() -> None:
         _FakeAsyncClient(lambda _url: _FakeResponse(200, {"USDBRL": {"bid": "5.72"}})),
     )
     assert run_coro(_fetch_usd_brl(client_fx)) == 5.72
+    clear_market_cache()
+    client_fx_yahoo_fallback = cast(
+        httpx.AsyncClient,
+        _FakeAsyncClient(
+            lambda url: (
+                _FakeResponse(200, {"chart": {"result": [{"meta": {"regularMarketPrice": 5.85}}]}})
+                if "USDBRL" in url
+                else _FakeResponse(404)
+            )
+        ),
+    )
+    assert run_coro(_fetch_usd_brl(client_fx_yahoo_fallback)) == 5.85
+    clear_market_cache()
+    assert run_coro(_fetch_usd_brl(client_404)) is None
     assert run_coro(_fetch_usd_brl(client_err)) is None
 
-    # Selic/CDI: 200 ok, out-of-range ignored, and HTTP error
+    # Selic/CDI: 200 ok, out-of-range ignored, non-200, and HTTP error
     client_selic = cast(
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "14.25"}]))
     )
     assert run_coro(_fetch_selic_cdi(client_selic)) == 14.15
+    clear_market_cache()
+    assert run_coro(_fetch_selic_cdi(client_404)) is None
     client_selic_bad = cast(
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "99.0"}]))
     )
@@ -107,6 +126,7 @@ def test_individual_fetchers_success_and_error_branches() -> None:
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "4.83"}]))
     )
     assert run_coro(_fetch_ipca_12m(client_ipca)) == 4.83
+    clear_market_cache()
     client_ipca_bad = cast(
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "250.0"}]))
     )
@@ -182,6 +202,7 @@ def test_market_service_sync_online_and_offline(
     assert prices["OBTC3 - ORANJEBTC ON"]["price"] == 11.25
 
     # Offline fallback scenario: all external calls fail gracefully
+    clear_market_cache()
     monkeypatch.setattr(
         market_service.httpx,
         "AsyncClient",
@@ -366,3 +387,122 @@ def test_market_service_blocks_url_path_and_query_injection(
     report = run_coro(svc.sync_market_prices())
     assert report["failed"] == [{"product": "../../evil?x=1", "reason": "Ticker inválido"}]
     assert not any("evil" in url for url in called_urls)
+
+
+def test_crypto_coinbase_and_yahoo_usd_fallbacks() -> None:
+    """Verify Coinbase BRL/USD and Yahoo BRL/USD fallback cascade when CoinGecko is rate-limited."""
+
+    def handler(url: str) -> _FakeResponse:
+        if "prices/BTC-BRL/spot" in url:
+            return _FakeResponse(200, {"data": {"amount": "410000.50"}})
+        if "prices/ETH-USD/spot" in url:
+            return _FakeResponse(200, {"data": {"amount": "3000.0"}})
+        if "prices/BAD-BRL/spot" in url:
+            return _FakeResponse(200, {"data": {}})
+        if "prices/ERR-BRL/spot" in url:
+            raise httpx.ConnectError("boom")
+        if "SOL-BRL" in url and "yahoo" in url:
+            return _FakeResponse(
+                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 900}}]}}
+            )
+        if "ADA-USD" in url and "yahoo" in url:
+            return _FakeResponse(
+                200, {"chart": {"result": [{"meta": {"regularMarketPrice": 0.5}}]}}
+            )
+        return _FakeResponse(404)
+
+    client = cast("httpx.AsyncClient", _FakeAsyncClient(handler))
+
+    assert run_coro(_fetch_coinbase_spot(client, "BAD-BRL")) is None
+    assert run_coro(_fetch_coinbase_spot(client, "ERR-BRL")) is None
+    assert run_coro(_fetch_crypto_fallback_brl(client, "BTC", 5.5)) == pytest.approx(410000.5)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "ETH", 5.5)) == pytest.approx(16500.0)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "SOL", 5.5)) == pytest.approx(900.0)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "ADA", 5.5)) == pytest.approx(2.75)
+    assert run_coro(_fetch_crypto_fallback_brl(client, "MISSING", 5.5)) is None
+    assert run_coro(_fetch_crypto_fallback_brl(client, "MISSING", None)) is None
+
+
+def test_market_service_hot_cache_reuses_quotes_macro_crypto_and_search(
+    isolated_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify 30m hot caches serve repeated quote, macro, crypto, and search calls from RAM."""
+    _ = isolated_db
+    clear_market_cache()
+    calls = {"count": 0}
+
+    routes: dict[str, _FakeResponse] = {
+        "USD-BRL": _FakeResponse(200, {"USDBRL": {"bid": "5.60"}}),
+        "bcdata.sgs.432": _FakeResponse(200, [{"valor": "14.25"}]),
+        "bcdata.sgs.13522": _FakeResponse(200, [{"valor": "4.50"}]),
+        "coingecko": _FakeResponse(200, {"bitcoin": {"brl": 420000.0}}),
+        "finance/search": _FakeResponse(
+            200,
+            {
+                "quotes": [
+                    {
+                        "symbol": "PETR4.SA",
+                        "shortname": "PETROBRAS PN",
+                        "quoteType": "EQUITY",
+                        "exchDisp": "SAO",
+                    }
+                ]
+            },
+        ),
+        "PETR4.SA": _FakeResponse(
+            200, {"chart": {"result": [{"meta": {"regularMarketPrice": 39.0}}]}}
+        ),
+    }
+
+    def handler(url: str) -> _FakeResponse:
+        calls["count"] += 1
+        for needle, resp in routes.items():
+            if needle in url:
+                return resp
+        return _FakeResponse(404)
+
+    fake_client = cast("httpx.AsyncClient", _FakeAsyncClient(handler))
+    svc = MarketService()
+    TransactionRepository().create(
+        {
+            "date": "2026-01-10",
+            "product": "PETR4",
+            "asset_type": "Ação",
+            "operation": "Aplicação",
+            "institution": "Nubank",
+            "unit_price": 35.0,
+            "quantity": 10.0,
+            "total_value": 350.0,
+        }
+    )
+    TransactionRepository().create(
+        {
+            "date": "2026-01-10",
+            "product": "Bitcoin",
+            "asset_type": "Criptomoeda",
+            "operation": "Aplicação",
+            "institution": "Binance",
+            "unit_price": 400000.0,
+            "quantity": 0.1,
+            "total_value": 40000.0,
+        }
+    )
+    monkeypatch.setattr(market_service.httpx, "AsyncClient", lambda: _FakeAsyncClient(handler))
+
+    # First sync + search populates caches
+    rep1 = run_coro(svc.sync_market_prices())
+    assert rep1["updated_count"] == 2
+    s1 = run_coro(svc.search_assets("PETR", "Ação", http_client=fake_client))
+    assert len(s1) == 1
+    first_calls = calls["count"]
+    assert first_calls > 0
+
+    # Second sync + search hits RAM caches with zero new HTTP requests
+    rep2 = run_coro(svc.sync_market_prices())
+    assert rep2["updated_count"] == 2
+    s2 = run_coro(svc.search_assets("PETR", "Ação", http_client=fake_client))
+    assert s2 == s1
+    assert calls["count"] == first_calls
+
+    clear_market_cache()

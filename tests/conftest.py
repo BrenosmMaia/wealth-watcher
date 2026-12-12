@@ -20,6 +20,7 @@ from fastapi import FastAPI, routing
 from sqlalchemy import text
 from starlette import concurrency
 
+from wealth_watcher.core.cache import clear_all_caches
 from wealth_watcher.core.config import (
     DEFAULT_TEST_DATABASE_URL,
     SESSION_COOKIE_NAME,
@@ -564,6 +565,16 @@ def _force_test_database_url() -> Generator[None]:
             os.environ.pop("DATABASE_URL", None)
         else:
             os.environ["DATABASE_URL"] = prev_db_url
+
+
+@pytest.fixture(autouse=True)
+def _clear_in_memory_caches() -> Generator[None]:
+    """Ensure every test starts and ends with clean in-memory market/simulator caches."""
+    clear_all_caches()
+    try:
+        yield
+    finally:
+        clear_all_caches()
 
 
 @pytest.fixture

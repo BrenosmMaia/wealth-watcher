@@ -12,7 +12,13 @@ from fastapi import HTTPException
 
 from wealth_watcher.controllers import simulator_controller
 from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
-from wealth_watcher.models.schemas import SimulatorItemPayload, SimulatorRequestPayload
+from wealth_watcher.models.schemas import (
+    PortfolioAllocationPayload,
+    PortfolioSimulationRequestPayload,
+    PortfolioTransactionPayload,
+    SimulatorItemPayload,
+    SimulatorRequestPayload,
+)
 from wealth_watcher.services.simulator_service import (
     SimulatorService,
     _build_cdi_benchmark,
@@ -24,9 +30,14 @@ from wealth_watcher.services.simulator_service import (
     _downsample_points,
     _fetch_bcb_series,
     _fetch_yahoo_history,
+    _gather_coros,
+    _iter_dca_dates,
     _parse_purchase_date,
+    _replay_daily_factors,
+    _replay_market_cashflows,
     _slice_from_purchase_date,
     _weekdays_between,
+    clear_simulator_cache,
 )
 
 
@@ -471,6 +482,8 @@ def test_simulator_service_lookup_and_simulate(monkeypatch: pytest.MonkeyPatch) 
                 await service.simulate(bad_kind, http_client=client)
 
         # USD stock when FX fails
+        clear_simulator_cache()
+
         def no_fx_handler(request: httpx.Request) -> httpx.Response:
             if "AAPL" in str(request.url):
                 return httpx.Response(
@@ -594,6 +607,39 @@ def test_simulator_controller_routes(monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(HTTPException) as exc_info3:
             await simulator_controller.get_asset_return_history(product="MISSING")
         assert exc_info3.value.status_code == 404
+
+        port_payload = PortfolioSimulationRequestPayload(
+            mode="simplified",
+            start_date="2025-01-02",
+            initial_amount=1000.0,
+            allocations=[
+                PortfolioAllocationPayload(
+                    id="a1",
+                    asset_kind="Renda Fixa",
+                    weight_pct=100.0,
+                    fixed_instrument="CDB",
+                    fixed_indexer="PRE",
+                    fixed_rate=12.0,
+                )
+            ],
+        )
+
+        async def _ok_port(_p: PortfolioSimulationRequestPayload) -> dict[str, Any]:
+            return {"mode": "simplified", "summary": {}, "points": [], "assets": []}
+
+        async def _bad_port(_p: PortfolioSimulationRequestPayload) -> dict[str, Any]:
+            raise ValidationError("bad portfolio")
+
+        monkeypatch.setattr(simulator_controller._simulator_service, "simulate_portfolio", _ok_port)
+        port_res = await simulator_controller.simulate_portfolio(port_payload)
+        assert port_res["mode"] == "simplified"
+
+        monkeypatch.setattr(
+            simulator_controller._simulator_service, "simulate_portfolio", _bad_port
+        )
+        with pytest.raises(HTTPException) as exc_info4:
+            await simulator_controller.simulate_portfolio(port_payload)
+        assert exc_info4.value.status_code == 400
 
     asyncio.run(_run())
 
@@ -721,3 +767,458 @@ def test_asset_daily_history_all_sources(monkeypatch: pytest.MonkeyPatch) -> Non
         assert default_res["source"] == "ledger"
 
     asyncio.run(_run())
+
+
+@pytest.mark.unit
+def test_simulator_cache_and_dca_cashflows() -> None:
+    """Verify simulator TTL cache hits, DCA date iteration, and Buy/Sell cashflow replay."""
+    clear_simulator_cache()
+
+    # Verify _gather_coros fallback when no asyncio event loop is running
+    async def _const(v: int) -> int:
+        return v
+
+    coro = _gather_coros([_const(1), _const(2)])
+    with pytest.raises(StopIteration) as stop_info:
+        coro.send(None)
+    assert stop_info.value.value == [1, 2]
+    dca = _iter_dca_dates(date(2024, 11, 30), date(2025, 3, 31))
+    assert dca == [date(2024, 12, 30), date(2025, 1, 30), date(2025, 2, 28), date(2025, 3, 30)]
+
+    # Empty guard + Buy/Sell replay on market series
+    assert _replay_market_cashflows([], {date(2025, 1, 2): 1000.0}) == []
+    mkt_rows = [
+        ("2025-01-02", 10.0, 10.0),
+        ("2025-02-03", 12.0, 12.0),
+        ("2025-03-03", 15.0, 15.0),
+    ]
+    mkt_pts = _replay_market_cashflows(
+        mkt_rows,
+        {date(2025, 1, 2): 1000.0, date(2025, 2, 3): -600.0, date(2025, 3, 3): 500.0},
+    )
+    assert len(mkt_pts) == 3
+    assert mkt_pts[1]["value"] == pytest.approx(600.0, abs=0.05)
+    assert mkt_pts[2]["invested"] == pytest.approx(1000.0, abs=0.05)
+
+    # Buy/Sell replay on daily factors
+    factors = [(date(2025, 1, 2), 1.0), (date(2025, 1, 3), 1.1), (date(2025, 1, 6), 1.1)]
+    fi_pts = _replay_daily_factors(
+        factors,
+        {date(2025, 1, 2): 1000.0, date(2025, 1, 3): -550.0},
+    )
+    assert fi_pts[1]["value"] == pytest.approx(550.0, abs=0.05)
+    assert fi_pts[1]["invested"] == pytest.approx(500.0, abs=0.05)
+
+    calls = {"yahoo": 0, "bcb": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "query1.finance.yahoo.com" in url:
+            calls["yahoo"] += 1
+            return httpx.Response(200, json=_yahoo_payload(["2025-01-02", "2025-02-03"], [10, 12]))
+        calls["bcb"] += 1
+        return httpx.Response(200, json=[{"data": "02/01/2025", "valor": "0.05"}])
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            r1 = await _fetch_yahoo_history(client, "PETR4.SA", date(2025, 1, 2), date(2025, 2, 3))
+            # Exact hit and narrower superset-range hit both avoid extra HTTP calls
+            r2 = await _fetch_yahoo_history(client, "PETR4.SA", date(2025, 1, 2), date(2025, 2, 3))
+            r3 = await _fetch_yahoo_history(client, "PETR4.SA", date(2025, 1, 15), date(2025, 2, 3))
+            assert r1 == r2
+            assert r3 is not None
+            assert calls["yahoo"] == 1
+
+            b1 = await _fetch_bcb_series(client, 12, date(2025, 1, 2), date(2025, 1, 10))
+            b2 = await _fetch_bcb_series(client, 12, date(2025, 1, 2), date(2025, 1, 5))
+            assert b1 == b2
+            assert calls["bcb"] == 1
+
+            # Single-asset simulation with monthly DCA
+            service = SimulatorService()
+            dca_res = await service.simulate(
+                SimulatorRequestPayload(
+                    items=[
+                        SimulatorItemPayload(
+                            id="dca1",
+                            asset_kind="Ação",
+                            purchase_date="2025-01-02",
+                            invested_amount=1000.0,
+                            monthly_contribution=500.0,
+                            symbol="PETR4",
+                        )
+                    ],
+                    include_cdi=True,
+                    include_ibov=True,
+                ),
+                http_client=client,
+            )
+            assert dca_res["items"][0]["monthly_contribution"] == 500.0
+            assert dca_res["items"][0]["total_invested"] > 1000.0
+
+    asyncio.run(_run())
+    clear_simulator_cache()
+
+
+@pytest.mark.unit
+def test_simulator_portfolio_simplified_and_validations() -> None:
+    """Cover simplified (%) portfolio simulation and portfolio validation errors."""
+    clear_simulator_cache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "bcdata.sgs.12" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {"data": "02/01/2025", "valor": "0.05"},
+                    {"data": "03/01/2025", "valor": "0.05"},
+                    {"data": "03/02/2025", "valor": "0.05"},
+                ],
+            )
+        if "bcdata.sgs.433" in url:
+            return httpx.Response(200, json=[{"data": "01/01/2025", "valor": "0.50"}])
+        if "PETR4.SA" in url:
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    ["2025-01-02", "2025-01-15", "2025-02-03"],
+                    [30.0, 33.0, 36.0],
+                ),
+            )
+        if "USDBRL" in url:
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    ["2025-01-02", "2025-01-15", "2025-02-03"],
+                    [5.0, 5.2, 5.5],
+                ),
+            )
+        if "%5EBVSP" in url or "^BVSP" in url:
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    ["2025-01-02", "2025-01-15", "2025-02-03"],
+                    [120000.0, 123000.0, 126000.0],
+                ),
+            )
+        return httpx.Response(404)
+
+    service = SimulatorService()
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            # Validation errors
+            with pytest.raises(ValidationError, match="Modo de simulação inválido"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(mode="invalid"), http_client=client
+                )
+            with pytest.raises(ValidationError, match="pelo menos um ativo"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(mode="simplified", start_date="2025-01-02"),
+                    http_client=client,
+                )
+            with pytest.raises(ValidationError, match="data inicial"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(
+                        mode="simplified",
+                        allocations=[
+                            PortfolioAllocationPayload(
+                                id="a1",
+                                asset_kind="Ação",
+                                weight_pct=100.0,
+                                symbol="PETR4",
+                            )
+                        ],
+                    ),
+                    http_client=client,
+                )
+            with pytest.raises(ValidationError, match="soma dos percentuais"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(
+                        mode="simplified",
+                        start_date="2025-01-02",
+                        allocations=[
+                            PortfolioAllocationPayload(
+                                id="a1", asset_kind="Ação", weight_pct=60.0, symbol="PETR4"
+                            )
+                        ],
+                    ),
+                    http_client=client,
+                )
+            with pytest.raises(ValidationError, match="Tipo de ativo não suportado"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(
+                        mode="simplified",
+                        start_date="2025-01-02",
+                        allocations=[
+                            PortfolioAllocationPayload(
+                                id="a1", asset_kind="Imóvel", weight_pct=100.0
+                            )
+                        ],
+                    ),
+                    http_client=client,
+                )
+            with pytest.raises(ValidationError, match="pelo menos um lançamento"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(mode="complete"), http_client=client
+                )
+            with pytest.raises(ValidationError, match="Tipo de ativo não suportado"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(
+                        mode="complete",
+                        transactions=[
+                            PortfolioTransactionPayload(
+                                id="t1",
+                                date="2025-01-02",
+                                operation="Compra",
+                                amount=1000.0,
+                                asset_kind="Imóvel",
+                            )
+                        ],
+                    ),
+                    http_client=client,
+                )
+            with pytest.raises(ValidationError, match="Operação inválida"):
+                await service.simulate_portfolio(
+                    PortfolioSimulationRequestPayload(
+                        mode="complete",
+                        transactions=[
+                            PortfolioTransactionPayload(
+                                id="t1",
+                                date="2025-01-02",
+                                operation="Troca",
+                                amount=1000.0,
+                                asset_kind="Ação",
+                                symbol="PETR4",
+                            )
+                        ],
+                    ),
+                    http_client=client,
+                )
+
+            # Simplified portfolio with DCA + all asset types + CDI & Ibovespa benchmarks
+            simp_payload = PortfolioSimulationRequestPayload(
+                mode="simplified",
+                start_date="2025-01-02",
+                initial_amount=10000.0,
+                monthly_contribution=1000.0,
+                allocations=[
+                    PortfolioAllocationPayload(
+                        id="s1", asset_kind="Ação", weight_pct=40.0, symbol="PETR4"
+                    ),
+                    PortfolioAllocationPayload(
+                        id="s2",
+                        asset_kind="Renda Fixa",
+                        weight_pct=30.0,
+                        fixed_instrument="CDB",
+                        fixed_indexer="CDI",
+                        fixed_rate=110.0,
+                    ),
+                    PortfolioAllocationPayload(
+                        id="s3",
+                        asset_kind="Tesouro Direto",
+                        weight_pct=20.0,
+                        treasury_bond="Tesouro IPCA+",
+                        fixed_rate=6.0,
+                    ),
+                    PortfolioAllocationPayload(
+                        id="s4", asset_kind="Moeda", weight_pct=10.0, currency_code="USD"
+                    ),
+                ],
+                include_cdi=True,
+                include_ibov=True,
+            )
+            simp_res = await service.simulate_portfolio(simp_payload, http_client=client)
+            assert simp_res["mode"] == "simplified"
+            assert len(simp_res["assets"]) == 4
+            assert simp_res["summary"]["total_invested"] > 10000.0
+            assert len(simp_res["benchmarks"]["cdi"]) >= 2
+            assert len(simp_res["benchmarks"]["ibov"]) >= 2
+
+            # Simplified portfolio without CDI/IPCA/Ibov (covers false branches)
+            simp_min = await service.simulate_portfolio(
+                PortfolioSimulationRequestPayload(
+                    mode="simplified",
+                    start_date="2025-01-02",
+                    initial_amount=1000.0,
+                    allocations=[
+                        PortfolioAllocationPayload(
+                            id="m1", asset_kind="Ação", weight_pct=100.0, symbol="PETR4"
+                        )
+                    ],
+                ),
+                http_client=client,
+            )
+            assert simp_min["benchmarks"] == {}
+
+    asyncio.run(_run())
+    clear_simulator_cache()
+
+
+@pytest.mark.unit
+def test_simulator_portfolio_complete_and_default_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cover complete (spreadsheet) portfolio simulation and default AsyncClient branches."""
+    clear_simulator_cache()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "bcdata.sgs.12" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {"data": "02/01/2025", "valor": "0.05"},
+                    {"data": "03/01/2025", "valor": "0.05"},
+                    {"data": "03/02/2025", "valor": "0.05"},
+                ],
+            )
+        if "bcdata.sgs.433" in url:
+            return httpx.Response(200, json=[{"data": "01/01/2025", "valor": "0.50"}])
+        if "PETR4.SA" in url:
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    ["2025-01-02", "2025-01-15", "2025-02-03"],
+                    [30.0, 33.0, 36.0],
+                ),
+            )
+        if "USDBRL" in url:
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    ["2025-01-02", "2025-01-15", "2025-02-03"],
+                    [5.0, 5.2, 5.5],
+                ),
+            )
+        if "%5EBVSP" in url or "^BVSP" in url:
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    ["2025-01-02", "2025-01-15", "2025-02-03"],
+                    [120000.0, 123000.0, 126000.0],
+                ),
+            )
+        return httpx.Response(404)
+
+    service = SimulatorService()
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            # Complete portfolio with Compra & Venda across Ação, Renda Fixa, Tesouro, Moeda
+            comp_payload = PortfolioSimulationRequestPayload(
+                mode="complete",
+                transactions=[
+                    PortfolioTransactionPayload(
+                        id="c1",
+                        date="2025-01-02",
+                        operation="Compra",
+                        amount=3000.0,
+                        asset_kind="Ação",
+                        symbol="PETR4",
+                    ),
+                    PortfolioTransactionPayload(
+                        id="c2",
+                        date="2025-01-15",
+                        operation="Venda",
+                        amount=1000.0,
+                        asset_kind="Ação",
+                        symbol="PETR4",
+                    ),
+                    PortfolioTransactionPayload(
+                        id="c3",
+                        date="2025-01-02",
+                        operation="Compra",
+                        amount=2000.0,
+                        asset_kind="Renda Fixa",
+                        fixed_instrument="CDB",
+                        fixed_indexer="CDI",
+                        fixed_rate=100.0,
+                    ),
+                    PortfolioTransactionPayload(
+                        id="c4",
+                        date="2025-01-02",
+                        operation="Compra",
+                        amount=2000.0,
+                        asset_kind="Tesouro Direto",
+                        treasury_bond="Tesouro IPCA+",
+                        fixed_rate=6.0,
+                    ),
+                    PortfolioTransactionPayload(
+                        id="c5",
+                        date="2025-01-02",
+                        operation="Compra",
+                        amount=1000.0,
+                        asset_kind="Moeda",
+                        currency_code="USD",
+                    ),
+                ],
+                include_cdi=True,
+                include_ibov=True,
+            )
+            comp_res = await service.simulate_portfolio(comp_payload, http_client=client)
+            assert comp_res["mode"] == "complete"
+            assert len(comp_res["assets"]) == 4
+            assert comp_res["summary"]["final_value"] > 0
+            assert len(comp_res["benchmarks"]["cdi"]) >= 2
+            assert len(comp_res["benchmarks"]["ibov"]) >= 2
+
+            # Complete portfolio without CDI/IPCA/Ibov (covers false branches)
+            comp_min = await service.simulate_portfolio(
+                PortfolioSimulationRequestPayload(
+                    mode="complete",
+                    transactions=[
+                        PortfolioTransactionPayload(
+                            id="cm1",
+                            date="2025-01-02",
+                            operation="Compra",
+                            amount=1000.0,
+                            asset_kind="Ação",
+                            symbol="PETR4",
+                        )
+                    ],
+                ),
+                http_client=client,
+            )
+            assert comp_min["benchmarks"] == {}
+
+        # Default AsyncClient context manager branches for both simplified & complete
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            httpx,
+            "AsyncClient",
+            lambda: real_async_client(transport=httpx.MockTransport(handler)),
+        )
+        res_default_simp = await service.simulate_portfolio(
+            simp_min_payload := PortfolioSimulationRequestPayload(
+                mode="simplified",
+                start_date="2025-01-02",
+                initial_amount=1000.0,
+                allocations=[
+                    PortfolioAllocationPayload(
+                        id="dm1", asset_kind="Ação", weight_pct=100.0, symbol="PETR4"
+                    )
+                ],
+            )
+        )
+        assert res_default_simp["mode"] == "simplified"
+        _ = simp_min_payload
+
+        res_default_comp = await service.simulate_portfolio(
+            PortfolioSimulationRequestPayload(
+                mode="complete",
+                transactions=[
+                    PortfolioTransactionPayload(
+                        id="dc1",
+                        date="2025-01-02",
+                        operation="Compra",
+                        amount=1000.0,
+                        asset_kind="Ação",
+                        symbol="PETR4",
+                    )
+                ],
+            )
+        )
+        assert res_default_comp["mode"] == "complete"
+
+    asyncio.run(_run())
+    clear_simulator_cache()

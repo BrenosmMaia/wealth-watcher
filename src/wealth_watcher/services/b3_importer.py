@@ -14,7 +14,9 @@ from urllib.parse import quote
 
 import httpx
 
+from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
 from wealth_watcher.core.config import INSTITUTION_MAP
+from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.models.domain import ValidationError
 
 logger = logging.getLogger(__name__)
@@ -24,7 +26,9 @@ MAX_VALID_YEAR = 2100
 MAX_REPORTED_ERRORS = 25
 HTTP_OK = 200
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WealthWatcher/1.0"}
-_TICKER_CLASS_CACHE: dict[str, tuple[str, str]] = {}
+_TICKER_CLASS_CACHE: TTLCache[str, tuple[str, str]] = TTLCache(
+    ttl_seconds=HISTORY_CACHE_TTL_SECONDS, max_size=512
+)
 
 FRACTIONAL_TICKER_RE = re.compile(r"^([A-Z]{4}\d{1,2})F$")
 TICKER_PREFIX_RE = re.compile(r"^([A-Z]{4}\d{1,2})\b")
@@ -189,6 +193,13 @@ def _classify_b3_ticker_online(
                 timeout=4.0,
             )
             if resp.status_code != HTTP_OK:
+                log_upstream_error(
+                    logger,
+                    provider="yahoo-b3-meta",
+                    target=f"{ticker}.SA",
+                    status_code=resp.status_code,
+                    error=getattr(resp, "text", ""),
+                )
                 return None
             results = resp.json().get("chart", {}).get("result") or []
             if not results:
@@ -199,8 +210,8 @@ def _classify_b3_ticker_online(
                 r"\s+", " ", str(meta.get("longName") or meta.get("shortName") or "").strip()
             )
             name_norm = _norm(f"{meta.get('shortName') or ''} {meta.get('longName') or ''}")
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
-            logger.debug("Yahoo classification unavailable for %s", ticker)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
+            log_upstream_error(logger, provider="yahoo-b3-meta", target=f"{ticker}.SA", error=exc)
             return None
 
         if any(kw in name_norm for kw in FII_NAME_KEYWORDS):
@@ -212,7 +223,7 @@ def _classify_b3_ticker_online(
         else:
             return None
         pair = (resolved, official_name)
-        _TICKER_CLASS_CACHE[ticker] = pair
+        _TICKER_CLASS_CACHE.set(ticker, pair)
         return pair
 
     if http_client is not None:

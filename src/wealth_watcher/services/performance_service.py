@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import math
-import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
+from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.services.portfolio_service import PortfolioService
+
+logger = logging.getLogger(__name__)
 
 MONTHS_IN_YEAR = 12
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (WealthWatcher/2.0)"}
@@ -24,8 +28,10 @@ FALLBACK_BENCHMARK_ANNUAL_PCT: dict[str, float] = {
 }
 MIN_SAMPLES_FOR_STD = 2
 EPSILON = 1e-12
-BENCHMARK_CACHE_TTL_SECONDS = 600.0
-_BENCHMARK_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+BENCHMARK_CACHE_TTL_SECONDS = HISTORY_CACHE_TTL_SECONDS
+_BENCHMARK_CACHE: TTLCache[str, dict[str, float]] = TTLCache(
+    ttl_seconds=BENCHMARK_CACHE_TTL_SECONDS, max_size=32
+)
 
 
 def clear_benchmark_cache() -> None:
@@ -133,11 +139,10 @@ async def _fetch_yahoo_monthly_returns(
     Returns:
         Mapping of ``"YYYY-MM"`` month keys to monthly decimal return rates.
     """
-    now = time.monotonic()
     if use_cache:
         cached = _BENCHMARK_CACHE.get(symbol)
-        if cached is not None and (now - cached[0]) < BENCHMARK_CACHE_TTL_SECONDS:
-            return dict(cached[1])
+        if cached is not None:
+            return dict(cached)
 
     try:
         resp = await client.get(
@@ -146,12 +151,20 @@ async def _fetch_yahoo_monthly_returns(
             headers=YAHOO_HEADERS,
         )
         if resp.status_code != httpx.codes.OK:
+            log_upstream_error(
+                logger,
+                provider="yahoo-benchmark",
+                target=symbol,
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
             return {}
         data = resp.json()
         result = data["chart"]["result"][0]
         timestamps = result.get("timestamp") or []
         closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        log_upstream_error(logger, provider="yahoo-benchmark", target=symbol, error=exc)
         return {}
 
     month_closes: dict[str, float] = {}
@@ -170,7 +183,7 @@ async def _fetch_yahoo_monthly_returns(
         curr_c = month_closes[curr_m]
         returns[curr_m] = (curr_c / prev_c) - 1.0
     if use_cache and returns:
-        _BENCHMARK_CACHE[symbol] = (now, dict(returns))
+        _BENCHMARK_CACHE.set(symbol, dict(returns))
     return returns
 
 
