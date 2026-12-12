@@ -2,6 +2,7 @@ import { PlusCircle, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { formatBRL, formatDateBR } from '../utils/format';
+import DatePicker from './DatePicker';
 
 const ASSET_KINDS = [
   'Ação',
@@ -45,10 +46,20 @@ function parsePositiveNumber(raw) {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
+function parseNonNegativeNumber(raw) {
+  if (String(raw).trim() === '') return 0;
+  const num = Number(String(raw).replace(',', '.'));
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
 function buildSimulationItem(fields) {
   const amount = parsePositiveNumber(fields.investedAmount);
   if (!amount) {
     return { error: 'Informe um valor investido maior que zero' };
+  }
+  const monthly = parseNonNegativeNumber(fields.monthlyContribution);
+  if (monthly === null) {
+    return { error: 'Aporte mensal deve ser zero ou maior' };
   }
 
   const item = {
@@ -56,6 +67,7 @@ function buildSimulationItem(fields) {
     asset_kind: fields.kind,
     purchase_date: fields.purchaseDate,
     invested_amount: amount,
+    monthly_contribution: monthly,
     symbol: '',
     currency_code: '',
     custom_initial_price: null,
@@ -111,6 +123,7 @@ export default function SimulatorForm({ onAddItem, loading, notify }) {
   const [kind, setKind] = useState('Ação');
   const [purchaseDate, setPurchaseDate] = useState(getDefaultDateIso);
   const [investedAmount, setInvestedAmount] = useState('1000');
+  const [monthlyContribution, setMonthlyContribution] = useState('0');
 
   // Market & currency state
   const [symbol, setSymbol] = useState('');
@@ -188,6 +201,7 @@ export default function SimulatorForm({ onAddItem, loading, notify }) {
       supportsPrice,
       purchaseDate,
       investedAmount,
+      monthlyContribution,
       symbol,
       currencyCode,
       customPrice,
@@ -446,23 +460,20 @@ export default function SimulatorForm({ onAddItem, loading, notify }) {
 
           <div className="form-field">
             <label htmlFor="sim-date">Data da Compra</label>
-            <input
+            <DatePicker
               id="sim-date"
-              type="date"
-              className="input mono"
               value={purchaseDate}
               min="1995-01-01"
               max={todayIso}
-              onChange={(e) => {
-                setPurchaseDate(e.target.value);
+              onChange={(next) => {
+                setPurchaseDate(next);
                 setPriceHint(null);
               }}
-              required
             />
           </div>
 
           <div className="form-field">
-            <label htmlFor="sim-amount">Valor Investido (R$)</label>
+            <label htmlFor="sim-amount">Aporte Inicial (R$)</label>
             <input
               id="sim-amount"
               type="number"
@@ -473,6 +484,20 @@ export default function SimulatorForm({ onAddItem, loading, notify }) {
               onChange={(e) => setInvestedAmount(e.target.value)}
               placeholder="1000"
               required
+            />
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="sim-monthly">Aporte Mensal — DCA (R$, opcional)</label>
+            <input
+              id="sim-monthly"
+              type="number"
+              step="any"
+              min="0"
+              className="input mono"
+              value={monthlyContribution}
+              onChange={(e) => setMonthlyContribution(e.target.value)}
+              placeholder="0 (aporte único)"
             />
           </div>
 
