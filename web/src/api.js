@@ -1,10 +1,50 @@
+import { broadcastVaultLogout, clearVaultKey, getVaultKey } from './vaultCrypto';
+
 const API_BASE = '/api';
 
 function buildHeaders(extraHeaders = {}) {
-  return {
+  const headers = {
     'X-Requested-With': 'WealthWatcher',
+  };
+  const vaultKey = getVaultKey();
+  if (vaultKey) {
+    headers['X-Vault-Key'] = vaultKey;
+  }
+  return {
+    ...headers,
     ...extraHeaders,
   };
+}
+
+async function parseErrorResponse(res, fallbackMessage) {
+  let message = fallbackMessage;
+  let details = null;
+  let code = null;
+  try {
+    const data = await res.json();
+    if (data?.detail) {
+      if (typeof data.detail === 'string') {
+        message = data.detail;
+      } else if (typeof data.detail === 'object') {
+        message = data.detail.message || message;
+        details = data.detail.errors || null;
+        code = data.detail.code || null;
+      }
+    }
+  } catch {
+    // ignore JSON parse errors on non-JSON error responses
+  }
+  if (res.status === 401 && code === 'vault_locked') {
+    clearVaultKey();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ww:vault-locked'));
+    }
+  }
+  const err = new Error(message);
+  err.status = res.status;
+  err.code = code;
+  err.details = details;
+  return err;
 }
 
 async function request(path, options = {}) {
@@ -14,25 +54,7 @@ async function request(path, options = {}) {
     headers: buildHeaders(options.headers),
   });
   if (!res.ok) {
-    let message = `Erro ${res.status}`;
-    let details = null;
-    try {
-      const data = await res.json();
-      if (data?.detail) {
-        if (typeof data.detail === 'string') {
-          message = data.detail;
-        } else if (typeof data.detail === 'object') {
-          message = data.detail.message || message;
-          details = data.detail.errors || null;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    const err = new Error(message);
-    err.status = res.status;
-    err.details = details;
-    throw err;
+    throw await parseErrorResponse(res, `Erro ${res.status}`);
   }
   return res.json();
 }
@@ -40,43 +62,81 @@ async function request(path, options = {}) {
 export const api = {
   getAuthMe: () => request('/auth/me'),
 
-  loginGuest: () => request('/auth/guest', { method: 'POST' }),
+  loginGuest: () => {
+    clearVaultKey();
+    return request('/auth/guest', { method: 'POST' });
+  },
 
-  loginEmail: (email, password) =>
+  prelogin: (email) =>
+    request('/auth/prelogin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    }),
+
+  registerEmail: (payload, vaultKey) =>
+    request('/auth/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(vaultKey ? { 'X-Vault-Key': vaultKey } : {}),
+      },
+      body: JSON.stringify(payload),
+    }),
+
+  loginEmail: (payload) =>
     request('/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify(payload),
     }),
 
-  registerEmail: ({ email, password, name, invite_code }) =>
-    request('/auth/register', {
+  getVaultParams: () => request('/auth/vault/params'),
+
+  unlockVault: (payload) =>
+    request('/auth/vault/unlock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, name, invite_code }),
+      body: JSON.stringify(payload),
     }),
 
-  logout: () => request('/auth/logout', { method: 'POST' }),
+  upgradeVault: (payload, vaultKey) =>
+    request('/auth/vault/upgrade', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(vaultKey ? { 'X-Vault-Key': vaultKey } : {}),
+      },
+      body: JSON.stringify(payload),
+    }),
 
-  googleComplete: ({ pin, invite_code }) =>
+  resetVault: (payload, vaultKey) =>
+    request('/auth/vault/reset', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(vaultKey ? { 'X-Vault-Key': vaultKey } : {}),
+      },
+      body: JSON.stringify(payload),
+    }),
+
+  logout: async () => {
+    try {
+      return await request('/auth/logout', { method: 'POST' });
+    } finally {
+      clearVaultKey();
+      broadcastVaultLogout();
+    }
+  },
+
+  googleComplete: (payload, vaultKey) =>
     request('/auth/google/complete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin, invite_code }),
-    }),
-
-  googleUnlock: (pin) =>
-    request('/auth/google/unlock', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin }),
-    }),
-
-  googleResetVault: (newPin) =>
-    request('/auth/google/reset-vault', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ new_pin: newPin }),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(vaultKey ? { 'X-Vault-Key': vaultKey } : {}),
+      },
+      body: JSON.stringify(payload),
     }),
 
   listInvites: () => request('/auth/invites'),
@@ -175,9 +235,7 @@ export const api = {
       headers: buildHeaders(),
     });
     if (!res.ok) {
-      const err = new Error(`Erro ${res.status} ao exportar CSV`);
-      err.status = res.status;
-      throw err;
+      throw await parseErrorResponse(res, `Erro ${res.status} ao exportar CSV`);
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

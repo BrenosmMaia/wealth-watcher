@@ -14,6 +14,7 @@ import SimulatorView from './components/SimulatorView';
 import TransactionModal from './components/TransactionModal';
 import TransactionsView from './components/TransactionsView';
 import { formatDateBR } from './utils/format';
+import { clearVaultKey, requestVaultKeyFromTabs, startVaultTabSync } from './vaultCrypto';
 
 const AUTO_SYNC_STALE_MS = 30 * 60 * 1000;
 
@@ -44,6 +45,108 @@ function DashboardStatusCard({ error, onRetry }) {
       Carregando sua carteira...
     </div>
   );
+}
+
+function getSyncNotice(res) {
+  const failedNames = (res.failed || [])
+    .map((f) => f.product)
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(', ');
+  const suffix = failedNames ? ` (${failedNames})` : '';
+  if (res.failed_count > 0 && res.updated_count > 0) {
+    return [
+      `${res.updated_count} cotações atualizadas, mas ${res.failed_count} falharam${suffix} — mantendo último preço conhecido`,
+      'error',
+    ];
+  }
+  if (res.updated_count > 0) {
+    return [`${res.updated_count} cotações atualizadas com dados de mercado!`, 'success'];
+  }
+  if (res.failed_count > 0) {
+    return [
+      `Não foi possível atualizar ${res.failed_count} cotação(ões)${suffix} — valores mantidos na última operação`,
+      'error',
+    ];
+  }
+  return ['Cotações e índices verificados!', 'success'];
+}
+
+function TabContent({
+  activeTab,
+  dashboard,
+  hideValues,
+  positionFilter,
+  refreshKey,
+  syncingQuotes,
+  lastSyncResult,
+  isAdmin,
+  onSelectAsset,
+  onFilterByClass,
+  onNavigate,
+  onRefresh,
+  onSyncQuotes,
+  onOpenTxModal,
+  notify,
+}) {
+  switch (activeTab) {
+    case 'dashboard':
+      return (
+        <DashboardView
+          data={dashboard}
+          hideValues={hideValues}
+          onSelectAsset={onSelectAsset}
+          onFilterByClass={onFilterByClass}
+          onNavigate={onNavigate}
+        />
+      );
+    case 'performance':
+      return <PerformanceView refreshKey={refreshKey} />;
+    case 'positions':
+      return (
+        <PositionsView
+          key={`${positionFilter.category}-${positionFilter.subcategory}`}
+          positions={dashboard.positions}
+          initialCategoryFilter={positionFilter.category}
+          initialSubcategoryFilter={positionFilter.subcategory}
+          hideValues={hideValues}
+          onSelectAsset={onSelectAsset}
+          onRefresh={onRefresh}
+          notify={notify}
+        />
+      );
+    case 'transactions':
+      return (
+        <TransactionsView
+          hideValues={hideValues}
+          onNewTransaction={(suggestions) => onOpenTxModal(null, suggestions)}
+          onEditTransaction={(tx, suggestions) => onOpenTxModal(tx, suggestions)}
+          onSelectAsset={onSelectAsset}
+          onRefresh={onRefresh}
+          refreshKey={refreshKey}
+          notify={notify}
+        />
+      );
+    case 'rebalance':
+      return <RebalanceView hideValues={hideValues} refreshKey={refreshKey} notify={notify} />;
+    case 'income':
+      return <IncomeView data={dashboard} hideValues={hideValues} onSelectAsset={onSelectAsset} />;
+    case 'simulator':
+      return <SimulatorView hideValues={hideValues} notify={notify} />;
+    case 'settings':
+      return (
+        <ImportSettingsView
+          onRefresh={onRefresh}
+          onSyncQuotes={onSyncQuotes}
+          syncingQuotes={syncingQuotes}
+          lastSyncResult={lastSyncResult}
+          isAdmin={isAdmin}
+          notify={notify}
+        />
+      );
+    default:
+      return null;
+  }
 }
 
 export default function App() {
@@ -85,11 +188,16 @@ export default function App() {
       const data = await api.getDashboard();
       setDashboard(data);
     } catch (err) {
-      if (err.status === 401) {
+      if (err.status === 401 && err.code === 'vault_locked') {
+        setDashboard(null);
+        setAuthState((prev) => (prev ? { ...prev, vault_unlocked: false } : prev));
+      } else if (err.status === 401) {
+        clearVaultKey();
         setAuthState((prev) => ({
           authenticated: false,
           is_guest: false,
           is_admin: false,
+          vault_unlocked: false,
           google_enabled: prev?.google_enabled || false,
           pending_google: null,
         }));
@@ -104,9 +212,10 @@ export default function App() {
 
   const checkAuth = useCallback(async () => {
     try {
+      await requestVaultKeyFromTabs();
       const status = await api.getAuthMe();
       setAuthState(status);
-      if (status.authenticated) {
+      if (status.authenticated && (status.is_guest || status.vault_unlocked)) {
         setLoading(true);
         await loadDashboard();
       } else {
@@ -121,6 +230,38 @@ export default function App() {
   useEffect(() => {
     checkAuth();
   }, [checkAuth]);
+
+  useEffect(() => {
+    return startVaultTabSync({
+      onRemoteUnlock: () => {
+        checkAuth();
+      },
+      onRemoteLogout: () => {
+        autoSyncedRef.current = false;
+        clearPerformanceCache();
+        setDashboard(null);
+        setDashboardError(null);
+        setSelectedAsset(null);
+        setAuthState((prev) => ({
+          authenticated: false,
+          is_guest: false,
+          is_admin: false,
+          vault_unlocked: false,
+          google_enabled: prev?.google_enabled || false,
+          pending_google: null,
+        }));
+      },
+    });
+  }, [checkAuth]);
+
+  useEffect(() => {
+    const onVaultLocked = () => {
+      setDashboard(null);
+      setAuthState((prev) => (prev ? { ...prev, vault_unlocked: false } : prev));
+    };
+    window.addEventListener('ww:vault-locked', onVaultLocked);
+    return () => window.removeEventListener('ww:vault-locked', onVaultLocked);
+  }, []);
 
   const handleAuthenticated = useCallback(
     async (session) => {
@@ -151,6 +292,7 @@ export default function App() {
       authenticated: false,
       is_guest: false,
       is_admin: false,
+      vault_unlocked: false,
       google_enabled: prev?.google_enabled || false,
       pending_google: null,
     }));
@@ -197,28 +339,8 @@ export default function App() {
       const res = await api.syncMarketPrices();
       setLastSyncResult(res);
       await handleRefresh();
-      const failedNames = (res.failed || [])
-        .map((f) => f.product)
-        .filter(Boolean)
-        .slice(0, 3)
-        .join(', ');
-      if (res.failed_count > 0 && res.updated_count > 0) {
-        const suffix = failedNames ? ` (${failedNames})` : '';
-        notify(
-          `${res.updated_count} cotações atualizadas, mas ${res.failed_count} falharam${suffix} — mantendo último preço conhecido`,
-          'error'
-        );
-      } else if (res.updated_count > 0) {
-        notify(`${res.updated_count} cotações atualizadas com dados de mercado!`, 'success');
-      } else if (res.failed_count > 0) {
-        const suffix = failedNames ? ` (${failedNames})` : '';
-        notify(
-          `Não foi possível atualizar ${res.failed_count} cotação(ões)${suffix} — valores mantidos na última operação`,
-          'error'
-        );
-      } else {
-        notify('Cotações e índices verificados!', 'success');
-      }
+      const [message, kind] = getSyncNotice(res);
+      notify(message, kind);
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -275,6 +397,16 @@ export default function App() {
         googleEnabled={authState.google_enabled}
         pendingGoogle={authState.pending_google}
         onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  if (!authState.is_guest && !authState.vault_unlocked) {
+    return (
+      <LoginView
+        lockedSession={authState}
+        onAuthenticated={handleAuthenticated}
+        onLogout={() => handleLogout('login')}
       />
     );
   }
@@ -359,75 +491,23 @@ export default function App() {
               }}
             />
           ) : (
-            <>
-              {activeTab === 'dashboard' && (
-                <DashboardView
-                  data={dashboard}
-                  hideValues={hideValues}
-                  onSelectAsset={setSelectedAsset}
-                  onFilterByClass={handleFilterByClass}
-                  onNavigate={setActiveTab}
-                />
-              )}
-
-              {activeTab === 'performance' && <PerformanceView refreshKey={refreshKey} />}
-
-              {activeTab === 'positions' && (
-                <PositionsView
-                  key={`${positionFilter.category}-${positionFilter.subcategory}`}
-                  positions={dashboard.positions}
-                  initialCategoryFilter={positionFilter.category}
-                  initialSubcategoryFilter={positionFilter.subcategory}
-                  hideValues={hideValues}
-                  onSelectAsset={setSelectedAsset}
-                  onRefresh={handleRefresh}
-                  notify={notify}
-                />
-              )}
-
-              {activeTab === 'transactions' && (
-                <TransactionsView
-                  hideValues={hideValues}
-                  onNewTransaction={(suggestions) =>
-                    setTxModalState({ open: true, tx: null, suggestions })
-                  }
-                  onEditTransaction={(tx, suggestions) =>
-                    setTxModalState({ open: true, tx, suggestions })
-                  }
-                  onSelectAsset={setSelectedAsset}
-                  onRefresh={handleRefresh}
-                  refreshKey={refreshKey}
-                  notify={notify}
-                />
-              )}
-
-              {activeTab === 'rebalance' && (
-                <RebalanceView hideValues={hideValues} refreshKey={refreshKey} notify={notify} />
-              )}
-
-              {activeTab === 'income' && (
-                <IncomeView
-                  data={dashboard}
-                  hideValues={hideValues}
-                  onSelectAsset={setSelectedAsset}
-                />
-              )}
-
-              {activeTab === 'simulator' && (
-                <SimulatorView hideValues={hideValues} notify={notify} />
-              )}
-
-              {activeTab === 'settings' && (
-                <ImportSettingsView
-                  onRefresh={handleRefresh}
-                  onSyncQuotes={handleSyncQuotes}
-                  syncingQuotes={syncingQuotes}
-                  lastSyncResult={lastSyncResult}
-                  isAdmin={Boolean(authState?.is_admin)}
-                  notify={notify}
-                />
-              )}
-            </>
+            <TabContent
+              activeTab={activeTab}
+              dashboard={dashboard}
+              hideValues={hideValues}
+              positionFilter={positionFilter}
+              refreshKey={refreshKey}
+              syncingQuotes={syncingQuotes}
+              lastSyncResult={lastSyncResult}
+              isAdmin={Boolean(authState?.is_admin)}
+              onSelectAsset={setSelectedAsset}
+              onFilterByClass={handleFilterByClass}
+              onNavigate={setActiveTab}
+              onRefresh={handleRefresh}
+              onSyncQuotes={handleSyncQuotes}
+              onOpenTxModal={(tx, suggestions) => setTxModalState({ open: true, tx, suggestions })}
+              notify={notify}
+            />
           )}
         </div>
       </main>
