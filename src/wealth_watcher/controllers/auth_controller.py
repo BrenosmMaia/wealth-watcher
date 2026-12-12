@@ -127,7 +127,11 @@ def register_email(
         HTTPException: 400 on validation, crypto material, or invite code errors.
     """
     try:
-        data, cookie_val = _auth_service.register_email(payload, request.headers.get("x-vault-key"))
+        data, cookie_val = _auth_service.register_email(
+            payload,
+            request.headers.get("x-vault-key"),
+            user_agent=request.headers.get("user-agent", ""),
+        )
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _set_cookie(response, SESSION_COOKIE_NAME, cookie_val, SESSION_TTL_SECONDS)
@@ -135,11 +139,16 @@ def register_email(
 
 
 @router.post("/login")
-def login_email(payload: LoginPayload, response: Response) -> dict[str, Any]:
+def login_email(
+    payload: LoginPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
     """Authenticate an email account and return its wrapped DEK (or v1 upgrade DEK).
 
     Args:
         payload: Login credentials (``auth_key`` or ``legacy_password``).
+        request: Incoming HTTP request for capturing client metadata.
         response: FastAPI response object for setting the session cookie.
 
     Returns:
@@ -149,7 +158,9 @@ def login_email(payload: LoginPayload, response: Response) -> dict[str, Any]:
         HTTPException: 400 on malformed email, 401 on invalid credentials.
     """
     try:
-        data, cookie_val = _auth_service.login_email(payload)
+        data, cookie_val = _auth_service.login_email(
+            payload, user_agent=request.headers.get("user-agent", "")
+        )
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except AuthenticationError as exc:
@@ -300,6 +311,7 @@ async def google_callback(
             code=code,
             state=state,
             sealed_state_cookie=request.cookies.get(GOOGLE_STATE_COOKIE_NAME),
+            user_agent=request.headers.get("user-agent", ""),
         )
     except AuthenticationError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -337,6 +349,7 @@ def google_complete(
             payload,
             request.cookies.get(PENDING_GOOGLE_COOKIE_NAME),
             request.headers.get("x-vault-key"),
+            user_agent=request.headers.get("user-agent", ""),
         )
     except AuthenticationError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc

@@ -1502,3 +1502,58 @@ def test_middleware_skips_session_lookup_on_non_api_and_caches_manifest(
     )
     assert created.status_code == 201
     assert mac_calls == 2
+
+
+def test_access_metadata_login_count_last_seen_and_user_agent(isolated_db: str) -> None:
+    """Verify last_login_at, throttled last_seen_at, login_count, and sanitized user_agent."""
+    _ = isolated_db
+    user = UserRepository().get_by_email("tester@wealthwatcher.local")
+    assert user is not None
+    uid = int(user["id"])
+    sess_repo = SessionRepository()
+
+    _, h1 = generate_session_token()
+    dirty_ua = "Mozilla/5.0\r\n\t(X11; Linux)\x00 " + ("A" * 300)
+    s1 = sess_repo.create(user_id=uid, token_hash=h1, now=1_700_000_000, user_agent=dirty_ua)
+    assert len(s1["user_agent"]) == 256
+    assert "\r" not in s1["user_agent"]
+    assert "\n" not in s1["user_agent"]
+    assert "\x00" not in s1["user_agent"]
+
+    u1 = UserRepository().get_by_id(uid)
+    assert u1 is not None
+    assert int(u1["login_count"]) == 1
+    assert u1["last_login_at"] == u1["last_seen_at"]
+    initial_seen = u1["last_seen_at"]
+
+    # Within throttle window (< 300s): last_seen_at stays unchanged.
+    res_fast = sess_repo.get_active_with_user(h1, now=1_700_000_100)
+    assert res_fast is not None
+    assert res_fast[1]["last_seen_at"] == initial_seen
+
+    # Past throttle window (>= 300s): last_seen_at refreshes.
+    res_later = sess_repo.get_active_with_user(h1, now=1_700_000_400)
+    assert res_later is not None
+    assert res_later[1]["last_seen_at"] != initial_seen
+
+    # Corrupted or NULL last_seen_at also refreshes cleanly.
+    with get_conn() as conn:
+        conn.execute(
+            update(users_table).where(users_table.c.id == uid).values(last_seen_at="not-a-date")
+        )
+    res_bad = sess_repo.get_active_with_user(h1, now=1_700_000_450)
+    assert res_bad is not None
+    assert res_bad[1]["last_seen_at"] != "not-a-date"
+
+    with get_conn() as conn:
+        conn.execute(update(users_table).where(users_table.c.id == uid).values(last_seen_at=None))
+    res_none = sess_repo.get_active_with_user(h1, now=1_700_000_500)
+    assert res_none is not None
+    assert res_none[1]["last_seen_at"] is not None
+
+    # Second login increments login_count to 2.
+    _, h2 = generate_session_token()
+    sess_repo.create(user_id=uid, token_hash=h2, now=1_700_001_000, user_agent="Chrome/130")
+    u2 = UserRepository().get_by_id(uid)
+    assert u2 is not None
+    assert int(u2["login_count"]) == 2

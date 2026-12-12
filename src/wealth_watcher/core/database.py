@@ -44,6 +44,9 @@ users_table = Table(
     Column("key_check", Text, nullable=True),
     Column("vault_manifest_mac", Text, nullable=True),
     Column("is_admin", Boolean, nullable=False, server_default=text("false")),
+    Column("last_login_at", Text, nullable=True),
+    Column("last_seen_at", Text, nullable=True),
+    Column("login_count", Integer, nullable=False, server_default=text("0")),
     Column(
         "created_at",
         Text,
@@ -60,6 +63,7 @@ user_sessions_table = Table(
     Column("auth_time", BigInteger, nullable=False),
     Column("created_at", BigInteger, nullable=False),
     Column("expires_at", BigInteger, nullable=False),
+    Column("user_agent", Text, nullable=False, server_default=text("''")),
     Index("idx_usess_user_id", "user_id"),
     Index("idx_usess_expires", "expires_at"),
 )

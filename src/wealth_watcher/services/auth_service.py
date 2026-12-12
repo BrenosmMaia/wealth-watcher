@@ -274,6 +274,7 @@ class AuthService:
         *,
         dek: bytes | None = None,
         auth_time: int | None = None,
+        user_agent: str = "",
     ) -> tuple[UserSession, str]:
         token, token_hash = generate_session_token()
         ts = int(time.time()) if auth_time is None else auth_time
@@ -282,6 +283,7 @@ class AuthService:
             token_hash=token_hash,
             ttl_seconds=SESSION_TTL_SECONDS,
             auth_time=ts,
+            user_agent=user_agent,
         )
         email = str(user["email"])
         is_admin = bool(user.get("is_admin")) or _is_admin_email(email)
@@ -395,13 +397,18 @@ class AuthService:
         }
 
     def register_email(
-        self, payload: RegisterPayload, vault_key_b64: str | None
+        self,
+        payload: RegisterPayload,
+        vault_key_b64: str | None,
+        *,
+        user_agent: str = "",
     ) -> tuple[dict[str, Any], str]:
         """Register a new email account with a client-derived v2 Zero-Knowledge vault.
 
         Args:
             payload: Registration details, invite code, and client-derived ``VaultMaterial``.
             vault_key_b64: Base64 DEK from the ``X-Vault-Key`` header.
+            user_agent: Optional client ``User-Agent`` header value.
 
         Returns:
             Tuple ``(session_response, session_cookie_value)``.
@@ -432,14 +439,20 @@ class AuthService:
             vault_manifest_mac=empty_vault_manifest(dek),
             is_admin=is_admin,
         )
-        session, cookie_val = self._create_user_session(user, dek=dek)
+        session, cookie_val = self._create_user_session(user, dek=dek, user_agent=user_agent)
         return _session_dict(session), cookie_val
 
-    def login_email(self, payload: LoginPayload) -> tuple[dict[str, Any], str]:
+    def login_email(
+        self,
+        payload: LoginPayload,
+        *,
+        user_agent: str = "",
+    ) -> tuple[dict[str, Any], str]:
         """Authenticate an email account via v2 ``auth_key`` or legacy v1 password.
 
         Args:
             payload: Login credentials.
+            user_agent: Optional client ``User-Agent`` header value.
 
         Returns:
             Tuple ``(login_response, session_cookie_value)``.
@@ -472,7 +485,7 @@ class AuthService:
             except ValueError as exc:
                 raise AuthenticationError("Não foi possível desbloquear o cofre") from exc
             self._user_repo.set_legacy_key_check(int(user["id"]), compute_key_check(legacy_dek))
-            session, cookie_val = self._create_user_session(user)
+            session, cookie_val = self._create_user_session(user, user_agent=user_agent)
             return {
                 **_session_dict(session),
                 "legacy_dek": b64encode(legacy_dek),
@@ -488,7 +501,7 @@ class AuthService:
         if not verify_auth_key(auth_key, user.get("auth_key_hash")):
             raise AuthenticationError("E-mail ou senha inválidos")
 
-        session, cookie_val = self._create_user_session(user)
+        session, cookie_val = self._create_user_session(user, user_agent=user_agent)
         return {
             **_session_dict(session),
             "encrypted_dek": b64encode(bytes(user["encrypted_dek"])),
@@ -708,6 +721,7 @@ class AuthService:
         code: str,
         state: str,
         sealed_state_cookie: str | None,
+        user_agent: str = "",
     ) -> tuple[str, str | None, str | None]:
         """Exchange Google OAuth code and either create a locked session or issue setup cookie.
 
@@ -715,6 +729,7 @@ class AuthService:
             code: Authorization code from Google.
             state: State parameter from Google.
             sealed_state_cookie: Sealed state cookie set at OAuth start.
+            user_agent: Optional client ``User-Agent`` header value.
 
         Returns:
             Tuple ``(redirect_path, session_cookie_or_none, pending_setup_cookie_or_none)``.
@@ -767,11 +782,11 @@ class AuthService:
             raise AuthenticationError("Perfil do Google incompleto ou e-mail não verificado")
 
         return await anyio.to_thread.run_sync(
-            self._resolve_google_callback_user, google_sub, email, name
+            self._resolve_google_callback_user, google_sub, email, name, user_agent
         )
 
     def _resolve_google_callback_user(
-        self, google_sub: str, email: str, name: str
+        self, google_sub: str, email: str, name: str, user_agent: str = ""
     ) -> tuple[str, str | None, str | None]:
         existing = self._user_repo.get_by_google_sub(google_sub)
         if existing is None and self._user_repo.get_by_email(email) is not None:
@@ -779,7 +794,7 @@ class AuthService:
                 "Já existe uma conta cadastrada com este e-mail; entre com seu método original"
             )
         if existing is not None:
-            _session, session_cookie = self._create_user_session(existing)
+            _session, session_cookie = self._create_user_session(existing, user_agent=user_agent)
             return "/?auth=google-unlock", session_cookie, None
 
         sealed_pending = seal_session(
@@ -794,6 +809,8 @@ class AuthService:
         payload: GoogleCompletePayload,
         pending_token: str | None,
         vault_key_b64: str | None,
+        *,
+        user_agent: str = "",
     ) -> tuple[dict[str, Any], str]:
         """Finish first-time Google signup with invite code and client-derived ``VaultMaterial``.
 
@@ -801,6 +818,7 @@ class AuthService:
             payload: Invite code and client-derived v2 ``VaultMaterial``.
             pending_token: Sealed ``ww_google_pending`` cookie value.
             vault_key_b64: Base64 DEK from the ``X-Vault-Key`` header.
+            user_agent: Optional client ``User-Agent`` header value.
 
         Returns:
             Tuple ``(session_response, session_cookie_value)``.
@@ -837,7 +855,7 @@ class AuthService:
             vault_manifest_mac=empty_vault_manifest(dek),
             is_admin=is_admin,
         )
-        session, cookie_val = self._create_user_session(user, dek=dek)
+        session, cookie_val = self._create_user_session(user, dek=dek, user_agent=user_agent)
         return _session_dict(session), cookie_val
 
     def _require_admin(self) -> UserSession:

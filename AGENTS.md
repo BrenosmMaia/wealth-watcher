@@ -21,7 +21,7 @@ wealth_watcher/
 │   ├── repositories/        # Data access layer (encrypted PostgreSQL vault & guest sandbox routing)
 │   ├── models/              # Domain dataclasses/exceptions (domain.py) & Pydantic DTOs (schemas.py)
 │   └── core/                # Config, crypto, contextvars session, guest sandbox, rate limit, DB engine
-├── migrations/              # Alembic schema migrations (0001_initial_schema, 0002_auth_and_encrypted_vault, 0003_vault_v2_zero_knowledge)
+├── migrations/              # Alembic schema migrations (0001_initial_schema, 0002_auth_and_encrypted_vault, 0003_vault_v2_zero_knowledge, 0004_access_metadata)
 ├── tests/
 │   ├── conftest.py          # Shared PostgreSQL test fixtures, xlsx factory, socketless AsgiClient
 │   ├── unit/                # Isolated unit tests (@pytest.mark.unit) — must hit 100% coverage alone
