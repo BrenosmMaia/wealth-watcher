@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
+import anyio
 import httpx
 
 from wealth_watcher.core.cache import HOT_CACHE_TTL_SECONDS, TTLCache
@@ -65,7 +66,11 @@ def clear_market_cache() -> None:
 
 
 def _sanitize_yahoo_symbol(symbol: str) -> str | None:
-    """Validate and normalize a market symbol before building an upstream URL."""
+    """Validate and normalize a market symbol before building an upstream URL.
+
+    Returns:
+        Normalized uppercase symbol string, or ``None`` if invalid.
+    """
     cleaned = (symbol or "").strip().upper()
     if not cleaned or ".." in cleaned or not SAFE_YAHOO_SYMBOL_RE.match(cleaned):
         return None
@@ -350,26 +355,27 @@ class MarketService:
         Returns:
             Sync report with updated quotes, failures, benchmarks, and timestamp.
         """
-        portfolio = self._portfolio_service.compute_portfolio()
+        portfolio = await anyio.to_thread.run_sync(self._portfolio_service.compute_portfolio)
         open_positions = [p for p in portfolio["positions"] if p["is_open"]][:MAX_SYNC_ASSETS]
         now_iso = datetime.now(tz=UTC).isoformat()
         benchmarks: dict[str, float] = {}
+        settings_updates: dict[str, str] = {"last_quote_sync": now_iso}
 
         async with httpx.AsyncClient() as client:
             cdi = await _fetch_selic_cdi(client)
             if cdi is not None:
                 benchmarks["cdi_annual"] = cdi
-                self._settings_repo.upsert_many({"cdi_annual": f"{cdi:.2f}"})
+                settings_updates["cdi_annual"] = f"{cdi:.2f}"
 
             ipca = await _fetch_ipca_12m(client)
             if ipca is not None:
                 benchmarks["ipca_annual"] = ipca
-                self._settings_repo.upsert_many({"ipca_annual": f"{ipca:.2f}"})
+                settings_updates["ipca_annual"] = f"{ipca:.2f}"
 
             usd_brl = await _fetch_usd_brl(client)
             if usd_brl is not None:
                 benchmarks["usd_brl"] = round(usd_brl, 4)
-                self._settings_repo.upsert_many({"usd_brl": f"{usd_brl:.4f}"})
+                settings_updates["usd_brl"] = f"{usd_brl:.4f}"
 
             crypto_ok, crypto_fail = await _sync_crypto_quotes(client, open_positions, usd_brl)
             eq_ok, eq_fail = await _sync_equity_and_fx_quotes(client, open_positions, usd_brl)
@@ -377,8 +383,8 @@ class MarketService:
         updated = [*crypto_ok, *eq_ok]
         failed = [*crypto_fail, *eq_fail]
 
-        self._price_repo.upsert_market_batch(updated, now_iso)
-        self._settings_repo.upsert_many({"last_quote_sync": now_iso})
+        await anyio.to_thread.run_sync(self._price_repo.upsert_market_batch, updated, now_iso)
+        await anyio.to_thread.run_sync(self._settings_repo.upsert_many, settings_updates)
 
         return {
             "synced_at": now_iso,

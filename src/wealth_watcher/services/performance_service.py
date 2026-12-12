@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
+import anyio
 import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
@@ -340,7 +341,7 @@ class PerformanceService:
             Performance report dictionary with ``metrics``, ``series``,
             ``benchmarks``, ``monthly_table``, and ``benchmark_sources``.
         """
-        portfolio = self._portfolio_service.compute_portfolio()
+        portfolio = await anyio.to_thread.run_sync(self._portfolio_service.compute_portfolio)
         settings = portfolio["settings"]
         evolution = portfolio["evolution"]
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from starlette import concurrency
 
 from wealth_watcher.models.domain import ValidationError
 from wealth_watcher.services import ImporterService
@@ -50,7 +51,8 @@ async def import_spreadsheet_file(
     """
     raw = await _read_upload_bytes(file)
     try:
-        return _importer_service.import_spreadsheet_bytes(
+        return await concurrency.run_in_threadpool(
+            _importer_service.import_spreadsheet_bytes,
             filename=file.filename or "",
             raw_bytes=raw,
             template=template,
@@ -84,7 +86,8 @@ async def import_kinvo_file(
     """
     raw = await _read_upload_bytes(file)
     try:
-        return _importer_service.import_kinvo_bytes(
+        return await concurrency.run_in_threadpool(
+            _importer_service.import_kinvo_bytes,
             filename=file.filename or "",
             raw_bytes=raw,
             mode=mode,

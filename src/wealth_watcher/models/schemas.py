@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 MAX_MONETARY_VALUE = 1e12
@@ -102,39 +104,59 @@ class AssetRegistrationPayload(BaseModel):
     fund_cnpj: str = Field(default="", max_length=32)
 
 
-class RegisterPayload(BaseModel):
-    """Request body schema for creating an email + password account."""
+class VaultMaterialPayload(BaseModel):
+    """Shared client-derived v2 vault key material submitted at setup, upgrade, or reset."""
+
+    auth_key: str = Field(..., min_length=32, max_length=128)
+    kdf_salt: str = Field(..., min_length=16, max_length=64)
+    kdf_params: dict[str, Any]
+    encrypted_dek: str = Field(..., min_length=32, max_length=256)
+    key_check: str = Field(..., min_length=64, max_length=64)
+
+
+class PreloginPayload(BaseModel):
+    """Request body schema for fetching a user's KDF parameters before login."""
 
     email: str = Field(..., min_length=3, max_length=254)
-    password: str = Field(..., min_length=8, max_length=128)
+
+
+class RegisterPayload(VaultMaterialPayload):
+    """Request body schema for creating an email account with client-derived v2 vault keys."""
+
+    email: str = Field(..., min_length=3, max_length=254)
     name: str = Field(default="", max_length=120)
     invite_code: str = Field(default="", max_length=32)
 
 
 class LoginPayload(BaseModel):
-    """Request body schema for email + password authentication."""
+    """Request body schema for email authentication (v2 ``auth_key`` or legacy v1 password)."""
 
     email: str = Field(..., min_length=3, max_length=254)
-    password: str = Field(..., min_length=1, max_length=128)
+    auth_key: str | None = Field(default=None, min_length=32, max_length=128)
+    legacy_password: str | None = Field(default=None, min_length=1, max_length=128)
 
 
-class GoogleCompletePayload(BaseModel):
-    """Request body schema for completing first-time Google OAuth vault setup."""
+class VaultUnlockPayload(BaseModel):
+    """Request body schema for unlocking an active session's encrypted vault."""
 
-    pin: str = Field(..., min_length=6, max_length=128)
+    auth_key: str | None = Field(default=None, min_length=32, max_length=128)
+    legacy_secret: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class VaultUpgradePayload(VaultMaterialPayload):
+    """Request body schema for upgrading a legacy v1 vault to client-derived v2."""
+
+
+class VaultResetPayload(VaultMaterialPayload):
+    """Request body schema for wiping and re-initializing a Google user's encrypted vault."""
+
+    confirm: str = Field(..., min_length=1, max_length=16)
+
+
+class GoogleCompletePayload(VaultMaterialPayload):
+    """Request body schema for completing first-time Google OAuth v2 vault setup."""
+
     invite_code: str = Field(default="", max_length=32)
-
-
-class GoogleUnlockPayload(BaseModel):
-    """Request body schema for unlocking a Google account's encrypted vault."""
-
-    pin: str = Field(..., min_length=1, max_length=128)
-
-
-class GoogleResetVaultPayload(BaseModel):
-    """Request body schema for wiping and resetting a Google user's encrypted vault."""
-
-    new_pin: str = Field(..., min_length=6, max_length=128)
 
 
 class InviteCreatePayload(BaseModel):

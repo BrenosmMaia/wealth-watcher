@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+import anyio
 import httpx
 
 from wealth_watcher.models.domain import ValidationError
@@ -240,7 +241,7 @@ class AssetValidationService:
             total_value=round(payload.quantity * payload.unit_price, 2),
             notes=notes,
         )
-        created = self._tx_service.create_transaction(tx_payload)
+        created = await anyio.to_thread.run_sync(self._tx_service.create_transaction, tx_payload)
         return {
             "id": created["id"],
             "product": product,

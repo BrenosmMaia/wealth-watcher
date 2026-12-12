@@ -98,6 +98,7 @@ PENDING_GOOGLE_COOKIE_NAME = "ww_google_pending"
 GOOGLE_STATE_COOKIE_NAME = "ww_google_state"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 PENDING_AUTH_TTL_SECONDS = 15 * 60
+MIN_SESSION_SECRET_LEN = 32
 _EPHEMERAL_SESSION_SECRET: bytes = secrets.token_bytes(32)
 
 
@@ -167,14 +168,47 @@ def get_session_secret() -> bytes:
     Returns:
         32-byte symmetric key derived from ``WEALTH_WATCHER_SESSION_SECRET`` /
         ``SESSION_SECRET``, or a process-local random secret when unset in development.
+
+    Raises:
+        ValueError: If a configured secret is shorter than ``MIN_SESSION_SECRET_LEN``.
     """
     raw = (
         os.environ.get("WEALTH_WATCHER_SESSION_SECRET", "").strip()
         or os.environ.get("SESSION_SECRET", "").strip()
     )
     if raw:
+        if len(raw) < MIN_SESSION_SECRET_LEN:
+            raise ValueError(
+                f"SESSION_SECRET deve ter pelo menos {MIN_SESSION_SECRET_LEN} caracteres"
+            )
         return hashlib.sha256(raw.encode("utf-8")).digest()
     return _EPHEMERAL_SESSION_SECRET
+
+
+def is_production_mode() -> bool:
+    """Return whether the server is running in production hardening mode.
+
+    Returns:
+        ``True`` when HTTPS cookies or Railway/production environment flags are active.
+    """
+    return (
+        is_cookie_secure()
+        or bool(os.environ.get("RAILWAY_ENVIRONMENT", "").strip())
+        or os.environ.get("WEALTH_WATCHER_ENV", "").strip().lower() == "production"
+    )
+
+
+def is_trusted_proxy() -> bool:
+    """Return whether forwarded client IP headers from a reverse proxy should be trusted.
+
+    Returns:
+        ``True`` when ``WEALTH_WATCHER_TRUST_PROXY`` or Railway runtime is active.
+    """
+    return os.environ.get("WEALTH_WATCHER_TRUST_PROXY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    } or bool(os.environ.get("RAILWAY_ENVIRONMENT", "").strip())
 
 
 def get_admin_email() -> str | None:

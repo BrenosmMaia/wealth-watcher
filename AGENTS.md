@@ -4,7 +4,7 @@ Developer, contributor, and AI coding agent guide for **Wealth Watcher**.
 
 ## Project Overview
 
-**Wealth Watcher** is a full-stack Brazilian investment portfolio tracker with Zero-Knowledge encrypted PostgreSQL vaults:
+**Wealth Watcher** is a full-stack Brazilian investment portfolio tracker with client-derived encrypted PostgreSQL vaults (Zero-Knowledge at Rest):
 
 - **Backend**: Python 3.12+, FastAPI, PostgreSQL 16 (SQLAlchemy 2.0 Core + `psycopg` v3 + Alembic), `cryptography` (`AES-256-GCM`), `argon2-cffi` (`Argon2id`), `openpyxl`, `httpx`, managed with **`uv`** (`src/` layout).
 - **Frontend**: JavaScript (ES modules + React 18 + Vite 6 + Recharts + Lucide, **no TypeScript**), built into `web/dist` and served by FastAPI in production.
@@ -21,7 +21,7 @@ wealth_watcher/
 │   ├── repositories/        # Data access layer (encrypted PostgreSQL vault & guest sandbox routing)
 │   ├── models/              # Domain dataclasses/exceptions (domain.py) & Pydantic DTOs (schemas.py)
 │   └── core/                # Config, crypto, contextvars session, guest sandbox, rate limit, DB engine
-├── migrations/              # Alembic schema migrations (0001_initial_schema, 0002_auth_and_encrypted_vault)
+├── migrations/              # Alembic schema migrations (0001_initial_schema, 0002_auth_and_encrypted_vault, 0003_vault_v2_zero_knowledge, 0004_access_metadata)
 ├── tests/
 │   ├── conftest.py          # Shared PostgreSQL test fixtures, xlsx factory, socketless AsgiClient
 │   ├── unit/                # Isolated unit tests (@pytest.mark.unit) — must hit 100% coverage alone
@@ -57,7 +57,7 @@ All four contracts in `[tool.importlinter]` inside `pyproject.toml` **must stay 
 - **Cost basis & lots**: Track Brazilian weighted average cost (`Preço Médio`) for realized/unrealized P&L and FIFO `Lot` entries for per-lot fixed-income / Tesouro Direto accrual start dates.
 - **Splits (`Desdobramento X para Y`)**: Multiply quantity by `Y / X`, divide `last_tx_price` and lot `unit_cost` by `Y / X`, and preserve total `cost_basis` so fallback prices never falsely multiply equity.
 - **Price override precedence**: `MarketService.sync_market_prices()` must **never** overwrite an existing `user_price_overrides` entry with `source == "manual"`.
-- **Zero-Knowledge vault isolation**: Never store plaintext `DEK` or plaintext user portfolio data in PostgreSQL; always bind encrypted blobs with `aad=f"user:{user_id}".encode()`. Guest sessions must stay strictly inside the in-memory `GuestSandbox`.
+- **Encrypted vault isolation (v2 — Zero-Knowledge at Rest)**: Never store plaintext passwords, `KEK`, `DEK`, or portfolio data in PostgreSQL, cookies, or `localStorage`; derive domain-separated subkeys (`VaultKeys`: `enc`, `idx`, `manifest`) from the per-request `X-Vault-Key` DEK, bind every ciphertext with `vault_aad(purpose, user_id, key)` (`ww:v2:{purpose}:{user_id}:{key}`), and guard all vault reads/writes with `verify_vault_manifest()` / `update_vault_manifest()`. Guest sessions must stay strictly inside the in-memory `GuestSandbox`.
 - **Institution normalization**: Always pass institution inputs through `normalize_institution()` (`INSTITUTION_MAP` in `core/config.py`).
 - **Database URL**: Always resolve via `get_database_url()` (`DATABASE_URL` or `WEALTH_WATCHER_DATABASE_URL` env var, normalized to `postgresql+psycopg://`), never hardcode connection strings.
 
@@ -79,7 +79,7 @@ For frontend hot reload, run `make run` in one terminal and `make dev-web` (`htt
 
 ### Python (`src/`, `migrations/`, and `tests/`)
 - **Package manager**: Always use **`uv`** (`uv sync`, `uv run ...`). Never use `pip` directly. Keep `uv.lock` in sync with `pyproject.toml` so Docker's `uv sync --frozen --no-dev` succeeds.
-- **Linter & Formatter**: **Ruff** (`line-length = 100`, Python 3.12 target, 28 enabled rule families).
+- **Linter & Formatter**: **Ruff** (`line-length = 100`, Python 3.12 target, 32 enabled rule families including `G`, `LOG`, `FAST`, and `DOC` via `explicit-preview-rules`).
 - **Docstrings**: **Google-style docstrings** (`[tool.ruff.lint.pydocstyle] convention = "google"`) are mandatory on all modules, classes, and public functions.
 - **Type checker**: **`ty==1.2.0`** (`uv run ty check src tests`) — zero errors and zero warnings allowed. Use `Generator` / `AsyncGenerator` for `@contextmanager` / `@asynccontextmanager`, and `Annotated[T, Query(...)]` in FastAPI routes.
 

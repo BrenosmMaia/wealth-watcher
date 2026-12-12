@@ -5,6 +5,21 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-12
+
+### Added
+
+- **Client-Derived Encrypted Vault v2 — Zero-Knowledge at Rest (`web/src/vaultCrypto.js`, `web/src/vaultCrypto.worker.js`, `core/crypto.py`)**: Passwords and PINs never leave the browser — `Argon2id` (`64 MiB`, `t=3`, `p=1`) runs in a dedicated WebAssembly Web Worker (`hash-wasm`, terminated after derivation to reclaim memory) and splits via `HKDF-SHA256` into `auth_key` (server stores only `sha256(auth_key)`) and `kek` (wraps/unwraps the 256-bit DEK locally with `AES-256-GCM`).
+- **Revocable Server-Side Sessions & Cross-Tab Vault Sync (`repositories/session_repository.py`, `X-Vault-Key`)**: Replaced DEK-bearing session cookies with opaque server-side tokens (SHA-256 hashed in `user_sessions`, immediately revocable on logout and vault reset) and per-request `X-Vault-Key` header verification against `key_check`, with `BroadcastChannel` cross-tab unlock and logout sync so opening new tabs stays unlocked without writing the DEK to disk.
+- **Vault Integrity & Tamper Detection (`repositories/_vault.py`, Alembic `0003_vault_v2_zero_knowledge`)**: Added HKDF domain-separated subkeys (`enc`, `idx`, `manifest`), per-row `row_uuid` and table/owner/row AAD binding (`ww:v2:{purpose}:{user_id}:{row_key}`), blind-index verification on price overrides, order-independent `vault_manifest_mac` with `FOR SHARE`/`FOR UPDATE` locking (cached per request for reads), and 256-byte JSON payload padding.
+- **Access Metadata Tracking (`migrations/versions/0004_access_metadata.py`, `repositories/session_repository.py`)**: Added non-financial access metadata (`last_login_at`, throttled `last_seen_at`, and `login_count` on `users`, plus sanitized `user_agent` on `user_sessions`).
+- **Transparent v1 → v2 Upgrade & Auth Hardening**: Added `/api/auth/prelogin` (with deterministic fake salts to prevent email enumeration), `/api/auth/vault/params`, `/api/auth/vault/unlock`, `/api/auth/vault/upgrade` (atomic one-time migration for existing v1 accounts), `/api/auth/vault/reset` (requiring `APAGAR` confirmation within 15 minutes of Google login), and per-account rate limiting (`account_rate_limiter`).
+
+### Changed
+
+- **Non-Blocking Async I/O**: Skipped session DB lookups for static assets and `/api/health` in `SecurityMiddleware`, and offloaded synchronous session/PostgreSQL/spreadsheet operations inside `async` routes and services to worker threads (`run_in_threadpool` / `anyio.to_thread.run_sync`).
+- **Production Hardening & Lint Rules**: Required `SESSION_SECRET` (`>= 32` chars) in production mode, restricted `X-Forwarded-For` trust to `is_trusted_proxy()`, added `worker-src 'self'` to CSP, cleared residual vault keys on Guest Mode login, and enabled Ruff `G`, `LOG`, `FAST`, and `DOC` rules.
+
 ## [0.6.1] - 2026-12-12
 
 ### Added

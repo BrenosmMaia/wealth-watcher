@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import secrets
 from collections.abc import Coroutine, Generator, MutableMapping
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -16,6 +17,7 @@ import anyio
 import anyio._core._fileio as anyio_fileio
 import openpyxl
 import pytest
+from argon2.low_level import Type, hash_secret_raw
 from fastapi import FastAPI, routing
 from sqlalchemy import text
 from starlette import concurrency
@@ -24,7 +26,6 @@ from wealth_watcher.core.cache import clear_all_caches
 from wealth_watcher.core.config import (
     DEFAULT_TEST_DATABASE_URL,
     SESSION_COOKIE_NAME,
-    get_session_secret,
 )
 from wealth_watcher.core.context import (
     UserSession,
@@ -32,13 +33,62 @@ from wealth_watcher.core.context import (
     reset_current_session,
     set_current_session,
 )
-from wealth_watcher.core.crypto import generate_dek, hash_password, seal_session, wrap_dek
+from wealth_watcher.core.crypto import (
+    VAULT_VERSION_CURRENT,
+    b64encode,
+    compute_key_check,
+    encrypt_bytes,
+    generate_dek,
+    generate_session_token,
+    hash_auth_key,
+    hkdf_sha256,
+)
 from wealth_watcher.core.database import get_conn, init_db
 from wealth_watcher.core.guest_store import clear_all_guest_sandboxes
-from wealth_watcher.core.rate_limit import auth_rate_limiter
+from wealth_watcher.core.rate_limit import account_rate_limiter, auth_rate_limiter
 from wealth_watcher.core.upstream_http import reset_upstream_state
-from wealth_watcher.repositories import UserRepository
+from wealth_watcher.repositories import SessionRepository, UserRepository
+from wealth_watcher.repositories.user_repository import empty_vault_manifest
 from wealth_watcher.services import ImporterService, importer_service
+
+FAST_TEST_KDF_PARAMS: dict[str, Any] = {"alg": "argon2id", "m": 19456, "t": 2, "p": 1}
+
+
+def derive_client_vault_material(
+    secret: str,
+    *,
+    dek: bytes | None = None,
+    kdf_params: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bytes, bytes]:
+    """Simulate browser-side Argon2id + HKDF + AES-GCM v2 vault material derivation.
+
+    Returns:
+        Tuple ``(vault_material_dict, dek_bytes, auth_key_bytes)``.
+    """
+    params = dict(kdf_params or FAST_TEST_KDF_PARAMS)
+    salt = secrets.token_bytes(16)
+    master = hash_secret_raw(
+        secret=secret.encode("utf-8"),
+        salt=salt,
+        time_cost=int(params["t"]),
+        memory_cost=int(params["m"]),
+        parallelism=int(params["p"]),
+        hash_len=32,
+        type=Type.ID,
+    )
+    auth_key = hkdf_sha256(master, b"ww:v2:auth")
+    kek = hkdf_sha256(master, b"ww:v2:kek")
+    vault_dek = dek if dek is not None else generate_dek()
+    encrypted_dek = encrypt_bytes(kek, vault_dek, aad=b"ww:v2:dek")
+    material = {
+        "auth_key": b64encode(auth_key),
+        "kdf_salt": b64encode(salt),
+        "kdf_params": params,
+        "encrypted_dek": b64encode(encrypted_dek),
+        "key_check": compute_key_check(vault_dek),
+    }
+    return material, vault_dek, auth_key
+
 
 SAMPLE_KINVO_ROWS: list[list[object]] = [
     [
@@ -264,11 +314,17 @@ def run_coro[T](coro: Coroutine[Any, Any, T]) -> T:
     Returns:
         Final return value produced by the coroutine.
     """
-    try:
-        while True:
-            coro.send(None)
-    except StopIteration as stop:
-        return stop.value
+
+    async def _inline_run_sync(func: Any, *args: Any, **_kwargs: Any) -> Any:
+        return func(*args)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(anyio.to_thread, "run_sync", _inline_run_sync)
+        try:
+            while True:
+                coro.send(None)
+        except StopIteration as stop:
+            return stop.value
 
 
 def make_kinvo_xlsx_bytes(
@@ -335,7 +391,11 @@ class AsgiResponse:
         return self.content.decode("utf-8")
 
     def json(self) -> Any:
-        """Parse body bytes as JSON."""
+        """Parse body bytes as JSON.
+
+        Returns:
+            Decoded JSON response payload.
+        """
         return json.loads(self.content.decode("utf-8"))
 
 
@@ -351,19 +411,17 @@ class AsgiClient:
         """
         self.app = app
         self.cookies: dict[str, str] = {}
+        self.default_headers: dict[str, str] = {}
         if auto_cookie:
             session = get_current_session()
-            if session is not None and not session.is_guest and session.dek is not None:
-                claims = {
-                    "user_id": session.user_id,
-                    "email": session.email,
-                    "name": session.name,
-                    "auth_provider": session.auth_provider,
-                    "is_guest": False,
-                    "is_admin": session.is_admin,
-                    "dek_b64": base64.b64encode(session.dek).decode("ascii"),
-                }
-                self.cookies[SESSION_COOKIE_NAME] = seal_session(claims, get_session_secret())
+            if session is not None and not session.is_guest and session.user_id is not None:
+                token, token_hash = generate_session_token()
+                SessionRepository().create(user_id=session.user_id, token_hash=token_hash)
+                self.cookies[SESSION_COOKIE_NAME] = f"u:{token}"
+                if session.dek is not None:
+                    self.default_headers["x-vault-key"] = base64.b64encode(session.dek).decode(
+                        "ascii"
+                    )
 
     def run_lifespan(self) -> list[MutableMapping[str, Any]]:
         """Execute ASGI lifespan startup and shutdown events.
@@ -399,6 +457,7 @@ class AsgiClient:
         headers: dict[str, str] | None = None,
         include_host: bool = True,
         include_csrf: bool = True,
+        include_vault_key: bool = True,
     ) -> AsgiResponse:
         """Send an HTTP request through the full FastAPI ASGI stack.
 
@@ -411,6 +470,7 @@ class AsgiClient:
             headers: Optional HTTP headers mapping.
             include_host: Whether to attach a default ``Host: 127.0.0.1:8000`` header.
             include_csrf: Whether to attach the default anti-CSRF header on mutating methods.
+            include_vault_key: Whether to attach the seeded ``X-Vault-Key`` header.
 
         Returns:
             ``AsgiResponse`` with status, headers, and body.
@@ -420,6 +480,8 @@ class AsgiClient:
             req_headers.setdefault("host", "127.0.0.1:8000")
         if include_csrf and method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
             req_headers.setdefault("x-requested-with", "WealthWatcher")
+        if include_vault_key and "x-vault-key" in self.default_headers:
+            req_headers.setdefault("x-vault-key", self.default_headers["x-vault-key"])
         if self.cookies and "cookie" not in req_headers:
             req_headers["cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
         payload = body
@@ -596,26 +658,30 @@ def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Gene
     monkeypatch.setenv("DATABASE_URL", test_url)
     clear_all_guest_sandboxes()
     auth_rate_limiter.clear()
+    account_rate_limiter.clear()
     init_db()
     with get_conn() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE user_transactions, user_price_overrides, "
+                "TRUNCATE TABLE user_sessions, user_transactions, user_price_overrides, "
                 "user_allocation_targets, invite_codes, users, global_settings "
                 "RESTART IDENTITY CASCADE"
             )
         )
     init_db()
 
-    dek = generate_dek()
-    salt, enc_dek = wrap_dek(dek, "test-password-123")
+    material, dek, auth_key = derive_client_vault_material("test-password-123")
     user = UserRepository().create(
         email="tester@wealthwatcher.local",
         name="Tester",
         auth_provider="email",
-        password_hash=hash_password("test-password-123"),
-        vault_salt=salt,
-        encrypted_dek=enc_dek,
+        vault_salt=base64.b64decode(material["kdf_salt"]),
+        encrypted_dek=base64.b64decode(material["encrypted_dek"]),
+        vault_version=VAULT_VERSION_CURRENT,
+        kdf_params=json.dumps(material["kdf_params"]),
+        auth_key_hash=hash_auth_key(auth_key),
+        key_check=material["key_check"],
+        vault_manifest_mac=empty_vault_manifest(dek),
         is_admin=True,
     )
     session = UserSession(
@@ -627,6 +693,7 @@ def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Gene
         guest_id=None,
         is_admin=True,
         dek=dek,
+        vault_version=VAULT_VERSION_CURRENT,
     )
     token = set_current_session(session)
     try:
@@ -635,6 +702,7 @@ def isolated_db(monkeypatch: pytest.MonkeyPatch, sample_kinvo_dir: Path) -> Gene
         reset_current_session(token)
         clear_all_guest_sandboxes()
         auth_rate_limiter.clear()
+        account_rate_limiter.clear()
 
 
 @pytest.fixture

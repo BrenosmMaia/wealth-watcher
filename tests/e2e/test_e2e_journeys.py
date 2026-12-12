@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import AsgiClient, make_kinvo_xlsx_bytes
+from tests.conftest import AsgiClient, derive_client_vault_material, make_kinvo_xlsx_bytes
 from wealth_watcher.core.config import FRONTEND_DIST
+from wealth_watcher.core.crypto import b64encode
 from wealth_watcher.main import create_app
 from wealth_watcher.services import market_service
 
@@ -412,16 +413,20 @@ def test_e2e_multi_user_zero_knowledge_vault_isolation_and_csv_roundtrip(
     monkeypatch.setenv("WEALTH_WATCHER_ADMIN_EMAIL", "alice@example.com")
     app = create_app()
 
-    alice = AsgiClient(app)
-    bob = AsgiClient(app)
+    alice = AsgiClient(app, auto_cookie=False)
+    bob = AsgiClient(app, auto_cookie=False)
 
-    # 1) Alice (admin) registers without invite, creates an invite for Bob, and imports a B3 file
+    # 1) Alice (admin) registers with client-derived v2 keys, creates invite, and imports B3
+    alice_mat, alice_dek, _ = derive_client_vault_material("AlicePassword123!")
+    alice_vault_hdr = {"x-vault-key": b64encode(alice_dek)}
     reg_alice = alice.request(
         "POST",
         "/api/auth/register",
-        json_body={"email": "alice@example.com", "password": "AlicePassword123!", "name": "Alice"},
+        json_body={"email": "alice@example.com", "name": "Alice", **alice_mat},
+        headers=alice_vault_hdr,
     )
     assert reg_alice.status_code == 200
+    alice.default_headers["x-vault-key"] = b64encode(alice_dek)
 
     invite_resp = alice.request(
         "POST", "/api/auth/invites", json_body={"max_uses": 1, "note": "Bob"}
@@ -460,6 +465,7 @@ def test_e2e_multi_user_zero_knowledge_vault_isolation_and_csv_roundtrip(
         filename="movimentacao.xlsx",
         file_bytes=b3_xlsx,
         fields={"template": "b3", "mode": "merge"},
+        headers=alice_vault_hdr,
     )
     assert upload.status_code == 200
     assert upload.json()["inserted"] == 1
@@ -472,17 +478,21 @@ def test_e2e_multi_user_zero_knowledge_vault_isolation_and_csv_roundtrip(
     assert exported_csv.status_code == 200
 
     # 2) Bob registers with Alice's invite and sees zero of Alice's data (Zero-Knowledge isolation)
+    bob_mat, bob_dek, _ = derive_client_vault_material("BobPassword123!")
+    bob_vault_hdr = {"x-vault-key": b64encode(bob_dek)}
     reg_bob = bob.request(
         "POST",
         "/api/auth/register",
         json_body={
             "email": "bob@example.com",
-            "password": "BobPassword123!",
             "name": "Bob",
             "invite_code": invite_code,
+            **bob_mat,
         },
+        headers=bob_vault_hdr,
     )
     assert reg_bob.status_code == 200
+    bob.default_headers["x-vault-key"] = b64encode(bob_dek)
     bob_empty = bob.request("GET", "/api/dashboard").json()
     assert bob_empty["summary"]["open_assets_count"] == 0
     assert bob_empty["summary"]["transactions_count"] == 0
@@ -494,6 +504,7 @@ def test_e2e_multi_user_zero_knowledge_vault_isolation_and_csv_roundtrip(
         filename="backup.csv",
         file_bytes=exported_csv.content,
         fields={"template": "wealth_watcher", "mode": "replace"},
+        headers=bob_vault_hdr,
     )
     assert bob_import.status_code == 200
     assert bob_import.json()["inserted"] == 1

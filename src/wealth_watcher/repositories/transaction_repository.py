@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,9 +14,15 @@ from wealth_watcher.core.context import (
     require_session,
     require_vault_ctx,
 )
-from wealth_watcher.core.crypto import compute_blind_index, decrypt_json, encrypt_json
+from wealth_watcher.core.crypto import compute_blind_index, encrypt_json, vault_aad
 from wealth_watcher.core.database import get_conn, user_transactions_table
 from wealth_watcher.core.guest_store import get_guest_sandbox
+from wealth_watcher.models.domain import VaultIntegrityError
+from wealth_watcher.repositories._vault import (
+    decrypt_vault_json,
+    update_vault_manifest,
+    verify_vault_manifest,
+)
 
 
 def _build_payload(record: dict[str, Any], *, created_at: str | None = None) -> dict[str, Any]:
@@ -50,6 +57,13 @@ def _sort_reverse_chrono(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(rows_sorted, key=lambda r: r["date"], reverse=True)
 
 
+def _require_row_uuid(raw_uuid: object) -> str:
+    row_uuid = str(raw_uuid or "")
+    if not row_uuid:
+        raise VaultIntegrityError("Registro de transação sem identificador de integridade")
+    return row_uuid
+
+
 class TransactionRepository:
     """Data access repository for per-user encrypted transactions (or ephemeral guest sandbox)."""
 
@@ -57,17 +71,23 @@ class TransactionRepository:
         if session.is_guest:
             return [dict(r) for r in get_guest_sandbox(require_guest_id(session)).transactions]
 
-        user_id, dek, aad = require_vault_ctx(session)
+        user_id, keys = require_vault_ctx(session)
         t = user_transactions_table
         with get_conn() as conn:
+            verify_vault_manifest(conn, user_id, keys)
             rows = (
-                conn.execute(select(t.c.id, t.c.payload_enc).where(t.c.user_id == user_id))
+                conn.execute(
+                    select(t.c.id, t.c.row_uuid, t.c.payload_enc).where(t.c.user_id == user_id)
+                )
                 .mappings()
                 .all()
             )
         decrypted: list[dict[str, Any]] = []
         for row in rows:
-            item = decrypt_json(dek, bytes(row["payload_enc"]), aad=aad)
+            row_uuid = _require_row_uuid(row["row_uuid"])
+            item = decrypt_vault_json(
+                keys, bytes(row["payload_enc"]), aad=vault_aad("tx", user_id, row_uuid)
+            )
             item["id"] = int(row["id"])
             decrypted.append(item)
         return decrypted
@@ -82,9 +102,10 @@ class TransactionRepository:
         if session.is_guest:
             return len(get_guest_sandbox(require_guest_id(session)).transactions)
 
-        user_id, _dek, _aad = require_vault_ctx(session)
+        user_id, keys = require_vault_ctx(session)
         t = user_transactions_table
         with get_conn() as conn:
+            verify_vault_manifest(conn, user_id, keys)
             cnt = conn.execute(
                 select(func.count()).select_from(t).where(t.c.user_id == user_id)
             ).scalar_one()
@@ -142,21 +163,25 @@ class TransactionRepository:
             box.transactions.append(row)
             return dict(row)
 
-        user_id, dek, aad = require_vault_ctx(session)
+        user_id, keys = require_vault_ctx(session)
         t = user_transactions_table
+        row_uuid = uuid.uuid4().hex
         fp = payload.get("fingerprint")
-        fp_mac = compute_blind_index(dek, str(fp)) if fp else None
+        fp_mac = compute_blind_index(keys.idx, str(fp)) if fp else None
         stmt = (
             insert(t)
             .values(
                 user_id=user_id,
-                payload_enc=encrypt_json(dek, payload, aad=aad),
+                row_uuid=row_uuid,
+                payload_enc=encrypt_json(keys.enc, payload, aad=vault_aad("tx", user_id, row_uuid)),
                 fingerprint_mac=fp_mac,
             )
             .returning(t.c.id)
         )
         with get_conn() as conn:
+            verify_vault_manifest(conn, user_id, keys, for_update=True)
             tx_id = int(conn.execute(stmt).scalar_one())
+            update_vault_manifest(conn, user_id, keys)
         result = dict(payload)
         result["id"] = tx_id
         return result
@@ -184,25 +209,33 @@ class TransactionRepository:
                     return dict(updated)
             return None
 
-        user_id, dek, aad = require_vault_ctx(session)
+        user_id, keys = require_vault_ctx(session)
         t = user_transactions_table
         with get_conn() as conn:
+            verify_vault_manifest(conn, user_id, keys, for_update=True)
             row = (
-                conn.execute(select(t.c.payload_enc).where(t.c.id == tx_id, t.c.user_id == user_id))
+                conn.execute(
+                    select(t.c.row_uuid, t.c.payload_enc).where(
+                        t.c.id == tx_id, t.c.user_id == user_id
+                    )
+                )
                 .mappings()
                 .first()
             )
             if row is None:
                 return None
-            existing = decrypt_json(dek, bytes(row["payload_enc"]), aad=aad)
+            row_uuid = _require_row_uuid(row["row_uuid"])
+            aad = vault_aad("tx", user_id, row_uuid)
+            existing = decrypt_vault_json(keys, bytes(row["payload_enc"]), aad=aad)
             updated = _build_payload(record, created_at=existing.get("created_at"))
             updated["fingerprint"] = existing.get("fingerprint")
             updated["source_order"] = existing.get("source_order", 0)
             conn.execute(
                 update(t)
                 .where(t.c.id == tx_id, t.c.user_id == user_id)
-                .values(payload_enc=encrypt_json(dek, updated, aad=aad))
+                .values(payload_enc=encrypt_json(keys.enc, updated, aad=aad))
             )
+            update_vault_manifest(conn, user_id, keys)
         result = dict(updated)
         result["id"] = tx_id
         return result
@@ -223,11 +256,15 @@ class TransactionRepository:
             box.transactions = [r for r in box.transactions if int(r["id"]) != tx_id]
             return len(box.transactions) < before
 
-        user_id, _dek, _aad = require_vault_ctx(session)
+        user_id, keys = require_vault_ctx(session)
         t = user_transactions_table
         with get_conn() as conn:
+            verify_vault_manifest(conn, user_id, keys, for_update=True)
             res = conn.execute(delete(t).where(t.c.id == tx_id, t.c.user_id == user_id))
-            return res.rowcount > 0
+            if res.rowcount > 0:
+                update_vault_manifest(conn, user_id, keys)
+                return True
+            return False
 
     def rename_product(self, old_product: str, new_product: str) -> int:
         """Rename all transactions belonging to ``old_product`` to ``new_product``.
@@ -249,25 +286,32 @@ class TransactionRepository:
                     count += 1
             return count
 
-        user_id, dek, aad = require_vault_ctx(session)
+        user_id, keys = require_vault_ctx(session)
         t = user_transactions_table
         updated = 0
         with get_conn() as conn:
+            verify_vault_manifest(conn, user_id, keys, for_update=True)
             rows = (
-                conn.execute(select(t.c.id, t.c.payload_enc).where(t.c.user_id == user_id))
+                conn.execute(
+                    select(t.c.id, t.c.row_uuid, t.c.payload_enc).where(t.c.user_id == user_id)
+                )
                 .mappings()
                 .all()
             )
             for row in rows:
-                item = decrypt_json(dek, bytes(row["payload_enc"]), aad=aad)
+                row_uuid = _require_row_uuid(row["row_uuid"])
+                aad = vault_aad("tx", user_id, row_uuid)
+                item = decrypt_vault_json(keys, bytes(row["payload_enc"]), aad=aad)
                 if item["product"] == old_product:
                     item["product"] = new_product
                     conn.execute(
                         update(t)
                         .where(t.c.id == row["id"], t.c.user_id == user_id)
-                        .values(payload_enc=encrypt_json(dek, item, aad=aad))
+                        .values(payload_enc=encrypt_json(keys.enc, item, aad=aad))
                     )
                     updated += 1
+            if updated:
+                update_vault_manifest(conn, user_id, keys)
         return updated
 
     def bulk_import(self, records: list[dict[str, Any]], *, mode: str = "merge") -> dict[str, int]:
@@ -303,11 +347,12 @@ class TransactionRepository:
                 inserted += 1
             return {"inserted": inserted, "skipped": skipped, "total_in_file": len(records)}
 
-        user_id, dek, aad = require_vault_ctx(session)
+        user_id, keys = require_vault_ctx(session)
         t = user_transactions_table
         to_insert: list[dict[str, Any]] = []
 
         with get_conn() as conn:
+            verify_vault_manifest(conn, user_id, keys, for_update=True)
             if mode == "replace":
                 conn.execute(delete(t).where(t.c.user_id == user_id))
 
@@ -322,15 +367,19 @@ class TransactionRepository:
 
             for rec in records:
                 fp = rec.get("fingerprint")
-                fp_mac = compute_blind_index(dek, str(fp)) if fp else None
+                fp_mac = compute_blind_index(keys.idx, str(fp)) if fp else None
                 if mode == "merge" and fp_mac and fp_mac in existing_macs:
                     skipped += 1
                     continue
                 payload = _build_payload(rec)
+                row_uuid = uuid.uuid4().hex
                 to_insert.append(
                     {
                         "user_id": user_id,
-                        "payload_enc": encrypt_json(dek, payload, aad=aad),
+                        "row_uuid": row_uuid,
+                        "payload_enc": encrypt_json(
+                            keys.enc, payload, aad=vault_aad("tx", user_id, row_uuid)
+                        ),
                         "fingerprint_mac": fp_mac,
                     }
                 )
@@ -339,5 +388,7 @@ class TransactionRepository:
 
             if to_insert:
                 conn.execute(insert(t), to_insert)
+            if to_insert or mode == "replace":
+                update_vault_manifest(conn, user_id, keys)
 
         return {"inserted": len(to_insert), "skipped": skipped, "total_in_file": len(records)}

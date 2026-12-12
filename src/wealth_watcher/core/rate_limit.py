@@ -58,3 +58,4 @@ class SlidingWindowRateLimiter:
 
 
 auth_rate_limiter = SlidingWindowRateLimiter(max_requests=15, window_seconds=60)
+account_rate_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60)
