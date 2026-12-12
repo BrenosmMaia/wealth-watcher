@@ -192,7 +192,7 @@ def vault_unlock(payload: VaultUnlockPayload) -> dict[str, Any]:
         payload: Client-derived ``auth_key``.
 
     Returns:
-        ``{"encrypted_dek": ...}`` for local unwrapping.
+        ``{"encrypted_dek": ..., "wrap_secret": ...}`` for local unwrapping.
 
     Raises:
         HTTPException: 401 if unauthenticated or proof is incorrect.
@@ -201,6 +201,24 @@ def vault_unlock(payload: VaultUnlockPayload) -> dict[str, Any]:
         return _auth_service.unlock_vault(payload)
     except AuthenticationError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
+@router.get("/vault/wrap-secret")
+def vault_wrap_secret() -> dict[str, str]:
+    """Return the active session's random wrap secret for Split-Key device persistence.
+
+    Returns:
+        Dictionary ``{"wrap_secret": <base64>}``.
+
+    Raises:
+        HTTPException: 401 if unauthenticated, 404 if the session has no wrap secret.
+    """
+    try:
+        return _auth_service.get_vault_wrap_secret()
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/vault/reset")

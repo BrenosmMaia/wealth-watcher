@@ -31,6 +31,7 @@ class UserSession:
     vault_version: int = 2
     session_hash: str | None = None
     auth_time: int = 0
+    wrap_secret: str | None = None
 
 
 _current_session: ContextVar[UserSession | None] = ContextVar("ww_current_session", default=None)

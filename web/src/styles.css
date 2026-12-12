@@ -1413,3 +1413,26 @@ tbody td.num {
 .ww-warning-banner strong {
   color: var(--warning);
 }
+
+.remember-device-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.remember-device-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.remember-device-check label {
+  cursor: pointer;
+}

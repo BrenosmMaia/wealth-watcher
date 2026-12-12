@@ -1,4 +1,5 @@
 import { broadcastVaultLogout, clearVaultKey, getVaultKey } from './vaultCrypto';
+import { clearPersistedVaultKey } from './vaultDeviceStore';
 
 const API_BASE = '/api';
 
@@ -36,6 +37,7 @@ async function parseErrorResponse(res, fallbackMessage) {
   }
   if (res.status === 401 && code === 'vault_locked') {
     clearVaultKey();
+    clearPersistedVaultKey();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('ww:vault-locked'));
     }
@@ -64,6 +66,7 @@ export const api = {
 
   loginGuest: () => {
     clearVaultKey();
+    clearPersistedVaultKey();
     return request('/auth/guest', { method: 'POST' });
   },
 
@@ -100,6 +103,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getVaultWrapSecret: () => request('/auth/vault/wrap-secret'),
+
   resetVault: (payload, vaultKey) =>
     request('/auth/vault/reset', {
       method: 'POST',
@@ -115,6 +120,7 @@ export const api = {
       return await request('/auth/logout', { method: 'POST' });
     } finally {
       clearVaultKey();
+      await clearPersistedVaultKey();
       broadcastVaultLogout();
     }
   },
