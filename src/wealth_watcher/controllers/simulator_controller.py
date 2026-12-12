@@ -7,7 +7,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query
 
 from wealth_watcher.models.domain import ResourceNotFoundError, ValidationError
-from wealth_watcher.models.schemas import SimulatorRequestPayload
+from wealth_watcher.models.schemas import (
+    PortfolioSimulationRequestPayload,
+    SimulatorRequestPayload,
+)
 from wealth_watcher.services import SimulatorService
 
 router = APIRouter(prefix="/api/simulator", tags=["Simulator"])
@@ -61,6 +64,25 @@ async def simulate_assets(payload: SimulatorRequestPayload) -> dict[str, Any]:
     """
     try:
         return await _simulator_service.simulate(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/portfolio")
+async def simulate_portfolio(payload: PortfolioSimulationRequestPayload) -> dict[str, Any]:
+    """Simulate a consolidated multi-asset portfolio (simplified % or complete ledger).
+
+    Args:
+        payload: Portfolio simulation configuration (simplified allocations or dated transactions).
+
+    Returns:
+        Consolidated portfolio curve, summary KPIs, per-asset breakdown, and benchmarks.
+
+    Raises:
+        HTTPException: 400 if inputs are invalid or market history is unavailable.
+    """
+    try:
+        return await _simulator_service.simulate_portfolio(payload)
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

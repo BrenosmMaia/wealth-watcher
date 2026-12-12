@@ -151,6 +151,9 @@ class SimulatorItemPayload(BaseModel):
     asset_kind: str = Field(..., min_length=1, max_length=32)
     purchase_date: str = Field(..., min_length=10, max_length=10)
     invested_amount: float = Field(default=1000.0, gt=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False)
+    monthly_contribution: float = Field(
+        default=0.0, ge=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False
+    )
     symbol: str = Field(default="", max_length=32)
     currency_code: str = Field(default="", max_length=16)
     custom_initial_price: float | None = Field(
@@ -167,5 +170,52 @@ class SimulatorRequestPayload(BaseModel):
     """Request body schema for simulating one or more historical asset returns."""
 
     items: list[SimulatorItemPayload] = Field(..., min_length=1, max_length=15)
+    include_cdi: bool = Field(default=False)
+    include_ibov: bool = Field(default=False)
+
+
+class PortfolioAllocationPayload(BaseModel):
+    """Single asset allocation weight for simplified portfolio simulation."""
+
+    id: str = Field(..., min_length=1, max_length=64)
+    asset_kind: str = Field(..., min_length=1, max_length=32)
+    weight_pct: float = Field(..., gt=0, le=100, allow_inf_nan=False)
+    symbol: str = Field(default="", max_length=32)
+    currency_code: str = Field(default="", max_length=16)
+    fixed_instrument: str = Field(default="", max_length=32)
+    fixed_indexer: str = Field(default="", max_length=16)
+    fixed_rate: float | None = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+    treasury_bond: str = Field(default="", max_length=64)
+    label: str = Field(default="", max_length=120)
+
+
+class PortfolioTransactionPayload(BaseModel):
+    """Single dated Buy/Sell entry for complete spreadsheet-style portfolio simulation."""
+
+    id: str = Field(..., min_length=1, max_length=64)
+    date: str = Field(..., min_length=10, max_length=10)
+    operation: str = Field(default="Compra", min_length=1, max_length=16)
+    amount: float = Field(..., gt=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False)
+    asset_kind: str = Field(..., min_length=1, max_length=32)
+    symbol: str = Field(default="", max_length=32)
+    currency_code: str = Field(default="", max_length=16)
+    fixed_instrument: str = Field(default="", max_length=32)
+    fixed_indexer: str = Field(default="", max_length=16)
+    fixed_rate: float | None = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+    treasury_bond: str = Field(default="", max_length=64)
+    label: str = Field(default="", max_length=120)
+
+
+class PortfolioSimulationRequestPayload(BaseModel):
+    """Request body schema for simulating a full multi-asset portfolio."""
+
+    mode: str = Field(default="simplified", min_length=1, max_length=16)
+    start_date: str | None = Field(default=None, min_length=10, max_length=10)
+    initial_amount: float = Field(default=10000.0, gt=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False)
+    monthly_contribution: float = Field(
+        default=0.0, ge=0, le=MAX_MONETARY_VALUE, allow_inf_nan=False
+    )
+    allocations: list[PortfolioAllocationPayload] = Field(default_factory=list, max_length=25)
+    transactions: list[PortfolioTransactionPayload] = Field(default_factory=list, max_length=200)
     include_cdi: bool = Field(default=False)
     include_ibov: bool = Field(default=False)

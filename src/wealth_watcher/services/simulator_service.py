@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import time
 from calendar import monthrange
+from collections import defaultdict
+from collections.abc import Coroutine, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -12,7 +16,11 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.models.domain import AssetState, ValidationError
-from wealth_watcher.models.schemas import SimulatorItemPayload, SimulatorRequestPayload
+from wealth_watcher.models.schemas import (
+    PortfolioSimulationRequestPayload,
+    SimulatorItemPayload,
+    SimulatorRequestPayload,
+)
 from wealth_watcher.repositories import SettingsRepository
 
 from .market_service import B3_TICKER_RE, HTTP_OK, YAHOO_HEADERS, _sanitize_yahoo_symbol
@@ -46,6 +54,59 @@ FALLBACK_CDI_ANNUAL = 10.5
 FALLBACK_IPCA_ANNUAL = 4.5
 LOOKBACK_PADDING_DAYS = 10
 HTTP_TIMEOUT_SECONDS = 10.0
+SIMULATOR_CACHE_TTL_SECONDS = 600.0
+WEIGHT_SUM_TOLERANCE = 0.15
+PORTFOLIO_MODES = frozenset({"simplified", "complete"})
+PORTFOLIO_OPERATIONS = frozenset({"Compra", "Venda"})
+
+_yahoo_history_cache: dict[
+    tuple[str, str, str],
+    tuple[float, tuple[str, list[tuple[str, float, float]]]],
+] = {}
+_bcb_series_cache: dict[tuple[int, str, str], tuple[float, list[tuple[date, float]]]] = {}
+
+
+def clear_simulator_cache() -> None:
+    """Clear all in-memory Yahoo Finance and BCB SGS simulator history caches."""
+    _yahoo_history_cache.clear()
+    _bcb_series_cache.clear()
+
+
+async def _gather_coros[T](coros: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
+    """Run coroutines concurrently when an asyncio loop is active, else sequentially."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return [await coro for coro in coros]
+    return list(await asyncio.gather(*coros))
+
+
+def _iter_dca_dates(start: date, end: date) -> list[date]:
+    """Generate monthly DCA dates on the same day-of-month after ``start`` up to ``end``."""
+    dates: list[date] = []
+    year, month = start.year, start.month
+    while True:
+        month += 1
+        if month > 12:  # noqa: PLR2004
+            month = 1
+            year += 1
+        day = min(start.day, monthrange(year, month)[1])
+        candidate = date(year, month, day)
+        if candidate > end:
+            break
+        dates.append(candidate)
+    return dates
+
+
+def _build_dca_cashflows(
+    start: date, end: date, initial_amount: float, monthly_contribution: float
+) -> dict[date, float]:
+    """Build a date-to-amount cash-flow map for an initial deposit plus optional monthly DCA."""
+    flows: dict[date, float] = {start: float(initial_amount)}
+    if monthly_contribution > 0:
+        for dca_day in _iter_dca_dates(start, end):
+            flows[dca_day] = flows.get(dca_day, 0.0) + float(monthly_contribution)
+    return flows
 
 
 def _parse_purchase_date(raw: str) -> date:
@@ -114,6 +175,11 @@ async def _fetch_yahoo_history(
     safe_symbol = _sanitize_yahoo_symbol(symbol)
     if safe_symbol is None:
         return None
+    cache_key = (safe_symbol, start.isoformat(), end.isoformat())
+    now_ts = time.monotonic()
+    cached = _yahoo_history_cache.get(cache_key)
+    if cached is not None and cached[0] > now_ts:
+        return cached[1]
     period1 = int(
         datetime.combine(
             start - timedelta(days=LOOKBACK_PADDING_DAYS),
@@ -135,9 +201,9 @@ async def _fetch_yahoo_history(
         if resp.status_code != HTTP_OK:
             return None
         results = resp.json().get("chart", {}).get("result") or []
-        if not results:
+        result = results[0] if results else None
+        if result is None:
             return None
-        result = results[0]
         currency = str(result.get("meta", {}).get("currency") or "BRL").upper()
         timestamps = result.get("timestamp") or []
         quotes = (result.get("indicators", {}).get("quote") or [{}])[0]
@@ -165,10 +231,12 @@ async def _fetch_yahoo_history(
         logger.debug("Yahoo Finance history unavailable for %s", safe_symbol)
         return None
     else:
-        if not by_day:
-            return None
         rows = [(day, vals[0], vals[1]) for day, vals in sorted(by_day.items())]
-        return currency, rows
+        result_tuple: tuple[str, list[tuple[str, float, float]]] | None = None
+        if rows:
+            result_tuple = (currency, rows)
+            _yahoo_history_cache[cache_key] = (now_ts + SIMULATOR_CACHE_TTL_SECONDS, result_tuple)
+        return result_tuple
 
 
 async def _fetch_bcb_series(
@@ -178,6 +246,11 @@ async def _fetch_bcb_series(
     end: date,
 ) -> list[tuple[date, float]]:
     """Fetch a historical BCB SGS time series in chunked date windows."""
+    cache_key = (series_id, start.isoformat(), end.isoformat())
+    now_ts = time.monotonic()
+    cached = _bcb_series_cache.get(cache_key)
+    if cached is not None and cached[0] > now_ts:
+        return list(cached[1])
     rows: list[tuple[date, float]] = []
     window_start = start
     while window_start <= end:
@@ -206,6 +279,8 @@ async def _fetch_bcb_series(
             return []
         window_start = window_end + timedelta(days=1)
     rows.sort(key=lambda pair: pair[0])
+    if rows:
+        _bcb_series_cache[cache_key] = (now_ts + SIMULATOR_CACHE_TTL_SECONDS, list(rows))
     return rows
 
 
@@ -237,32 +312,174 @@ def _slice_from_purchase_date(
     return [rows[-1]] if rows else []
 
 
+def _replay_market_cashflows(
+    rows: list[tuple[str, float, float]],
+    cashflows: dict[date, float],
+    *,
+    use_adj: bool = True,
+    custom_initial_price: float | None = None,
+) -> list[dict[str, Any]]:
+    """Replay dated buy (+) and sell (-) BRL cash flows against a market price series."""
+    if not rows or not cashflows:
+        return []
+    ordered_flows = sorted(cashflows.items(), key=lambda pair: pair[0])
+    flow_idx = 0
+    units = 0.0
+    net_invested = 0.0
+    first_close = rows[0][1]
+    entry_ratio = (
+        (first_close / float(custom_initial_price)) if custom_initial_price is not None else 1.0
+    )
+    points: list[dict[str, Any]] = []
+
+    for row_idx, (day_iso, close_val, adj_val) in enumerate(rows):
+        day_date = date.fromisoformat(day_iso)
+        price = adj_val if use_adj else close_val
+        while flow_idx < len(ordered_flows) and ordered_flows[flow_idx][0] <= day_date:
+            amount = ordered_flows[flow_idx][1]
+            if amount > 0:
+                effective_buy = amount * entry_ratio if row_idx == 0 else amount
+                units += effective_buy / price
+                net_invested += amount
+            elif amount < 0 and units > 0:
+                current_val = units * price
+                sold_val = min(current_val, -amount)
+                keep_ratio = max(0.0, (current_val - sold_val) / current_val)
+                units *= keep_ratio
+                net_invested *= keep_ratio
+            flow_idx += 1
+
+        value = units * price
+        ret_pct = ((value / net_invested) - 1.0) * 100.0 if net_invested > 0 else 0.0
+        points.append(
+            {
+                "date": day_iso,
+                "return_pct": round(ret_pct, 2),
+                "value": round(value, 2),
+                "invested": round(net_invested, 2),
+            }
+        )
+    return points
+
+
+def _replay_daily_factors(
+    day_factors: list[tuple[date, float]],
+    cashflows: dict[date, float],
+) -> list[dict[str, Any]]:
+    """Replay dated buy (+) and sell (-) BRL cash flows against daily growth factors."""
+    ordered_flows = sorted(cashflows.items(), key=lambda pair: pair[0])
+    flow_idx = 0
+    balance = 0.0
+    net_invested = 0.0
+    points: list[dict[str, Any]] = []
+
+    for day, factor in day_factors:
+        balance *= factor
+        while flow_idx < len(ordered_flows) and ordered_flows[flow_idx][0] <= day:
+            amount = ordered_flows[flow_idx][1]
+            if amount > 0:
+                balance += amount
+                net_invested += amount
+            elif amount < 0 and balance > 0:
+                sold_val = min(balance, -amount)
+                keep_ratio = max(0.0, (balance - sold_val) / balance)
+                balance -= sold_val
+                net_invested *= keep_ratio
+            flow_idx += 1
+
+        ret_pct = ((balance / net_invested) - 1.0) * 100.0 if net_invested > 0 else 0.0
+        points.append(
+            {
+                "date": day.isoformat(),
+                "return_pct": round(ret_pct, 2),
+                "value": round(balance, 2),
+                "invested": round(net_invested, 2),
+            }
+        )
+    return points
+
+
+def _cdi_day_factors(
+    rate: float,
+    start: date,
+    end: date,
+    cdi_daily: list[tuple[date, float]],
+) -> list[tuple[date, float]]:
+    """Build daily growth factors for a % CDI fixed-income instrument."""
+    cdi_in_range = [(day, val) for day, val in cdi_daily if start <= day <= end]
+    if cdi_in_range:
+        factors: list[tuple[date, float]] = [(start, 1.0)]
+        for day, daily_pct in cdi_in_range:
+            if day > start:
+                factors.append((day, 1.0 + (daily_pct / 100.0) * (rate / 100.0)))
+        return factors
+
+    daily_factor = (1.0 + (FALLBACK_CDI_ANNUAL * (rate / 100.0)) / 100.0) ** (
+        1.0 / BUSINESS_DAYS_PER_YEAR
+    )
+    return [
+        (day, 1.0 if idx == 0 else daily_factor)
+        for idx, day in enumerate(_weekdays_between(start, end))
+    ]
+
+
+def _pre_day_factors(rate: float, start: date, end: date) -> list[tuple[date, float]]:
+    """Build daily growth factors for a prefixed annual rate instrument."""
+    daily_factor = (1.0 + rate / 100.0) ** (1.0 / BUSINESS_DAYS_PER_YEAR)
+    return [
+        (day, 1.0 if idx == 0 else daily_factor)
+        for idx, day in enumerate(_weekdays_between(start, end))
+    ]
+
+
+def _ipca_day_factors(
+    rate: float,
+    start: date,
+    end: date,
+    ipca_monthly: list[tuple[date, float]],
+) -> list[tuple[date, float]]:
+    """Build daily growth factors for an IPCA + spread fixed-income instrument."""
+    ipca_by_month = {f"{day.year:04d}-{day.month:02d}": val for day, val in ipca_monthly}
+    fallback_monthly_ipca = ((1.0 + FALLBACK_IPCA_ANNUAL / 100.0) ** (1.0 / 12.0) - 1.0) * 100.0
+    daily_spread = (1.0 + rate / 100.0) ** (1.0 / BUSINESS_DAYS_PER_YEAR)
+    factors: list[tuple[date, float]] = []
+    for idx, day in enumerate(_weekdays_between(start, end)):
+        if idx == 0:
+            factors.append((day, 1.0))
+        else:
+            ym = f"{day.year:04d}-{day.month:02d}"
+            monthly_ipca = ipca_by_month.get(ym, fallback_monthly_ipca)
+            bdays = max(1, _month_business_days(day.year, day.month))
+            daily_ipca = (1.0 + monthly_ipca / 100.0) ** (1.0 / bdays)
+            factors.append((day, daily_ipca * daily_spread))
+    return factors
+
+
 def _build_market_curve(
     item: SimulatorItemPayload,
     label: str,
     rows: list[tuple[str, float, float]],
+    *,
+    downsample: bool = True,
 ) -> dict[str, Any]:
     """Compute return curve and summary metrics from a sliced market price series."""
-    effective_date, close_0, adj_0 = rows[0]
+    effective_date, close_0, _adj_0 = rows[0]
     used_custom = item.custom_initial_price is not None
     initial_price = float(item.custom_initial_price) if used_custom else close_0
-    entry_ratio = close_0 / initial_price
-
-    raw_points: list[dict[str, Any]] = []
-    for day, _close_val, adj_val in rows:
-        multiplier = entry_ratio * (adj_val / adj_0)
-        value = item.invested_amount * multiplier
-        ret_pct = (multiplier - 1.0) * 100.0
-        raw_points.append(
-            {
-                "date": day,
-                "return_pct": round(ret_pct, 2),
-                "value": round(value, 2),
-            }
-        )
+    start_dt = date.fromisoformat(effective_date)
+    end_dt = date.fromisoformat(rows[-1][0])
+    monthly = float(item.monthly_contribution or 0.0)
+    cashflows = _build_dca_cashflows(start_dt, end_dt, item.invested_amount, monthly)
+    raw_points = _replay_market_cashflows(
+        rows,
+        cashflows,
+        use_adj=True,
+        custom_initial_price=item.custom_initial_price,
+    )
 
     last_close = rows[-1][1]
     final_value = raw_points[-1]["value"]
+    total_invested = raw_points[-1]["invested"]
     return {
         "id": item.id,
         "label": label,
@@ -270,103 +487,80 @@ def _build_market_curve(
         "requested_date": item.purchase_date,
         "effective_date": effective_date,
         "invested_amount": round(item.invested_amount, 2),
+        "monthly_contribution": round(monthly, 2),
+        "total_invested": total_invested,
         "initial_price": round(initial_price, 4),
         "current_price": round(last_close, 4),
         "final_value": final_value,
-        "profit_loss": round(final_value - item.invested_amount, 2),
+        "profit_loss": round(final_value - total_invested, 2),
         "return_pct": raw_points[-1]["return_pct"],
         "used_custom_price": used_custom,
-        "points": _downsample_points(raw_points),
+        "points": _downsample_points(raw_points) if downsample else raw_points,
     }
 
 
-def _build_cdi_points(
-    invested: float,
-    rate: float,
-    start: date,
-    end: date,
-    cdi_daily: list[tuple[date, float]],
-) -> list[dict[str, Any]]:
-    """Build daily compounded points for a % CDI fixed-income instrument."""
-    factor = 1.0
-    cdi_in_range = [(day, val) for day, val in cdi_daily if start <= day <= end]
-    if cdi_in_range:
-        points = [{"date": start.isoformat(), "return_pct": 0.0, "value": round(invested, 2)}]
-        for day, daily_pct in cdi_in_range:
-            if day > start:
-                factor *= 1.0 + (daily_pct / 100.0) * (rate / 100.0)
-                points.append(
-                    {
-                        "date": day.isoformat(),
-                        "return_pct": round((factor - 1.0) * 100.0, 2),
-                        "value": round(invested * factor, 2),
-                    }
-                )
-        return points
-
-    daily_factor = (1.0 + (FALLBACK_CDI_ANNUAL * (rate / 100.0)) / 100.0) ** (
-        1.0 / BUSINESS_DAYS_PER_YEAR
+def _resolve_fixed_income_spec(
+    *,
+    fixed_instrument: str,
+    fixed_indexer: str,
+    fixed_rate: float | None,
+    label: str,
+) -> tuple[str, float, str]:
+    """Validate fixed-income parameters and return ``(indexer, rate, display_label)``."""
+    instrument = (fixed_instrument or "CDB").strip()
+    indexer = (fixed_indexer or "").strip().upper()
+    if instrument not in ALLOWED_FIXED_INSTRUMENTS:
+        raise ValidationError("Tipo de título de Renda Fixa inválido.")
+    if indexer not in ALLOWED_FIXED_INDEXERS:
+        raise ValidationError("Indexador de Renda Fixa inválido (use CDI, PRE ou IPCA).")
+    if fixed_rate is None or fixed_rate <= 0:
+        raise ValidationError("Informe uma taxa anual ou % do CDI maior que zero.")
+    rate = float(fixed_rate)
+    default_suffix = (
+        f"{rate:g}% CDI"
+        if indexer == "CDI"
+        else f"{rate:g}% a.a."
+        if indexer == "PRE"
+        else f"IPCA + {rate:g}%"
     )
-    points = []
-    for idx, day in enumerate(_weekdays_between(start, end)):
-        if idx > 0:
-            factor *= daily_factor
-        points.append(
-            {
-                "date": day.isoformat(),
-                "return_pct": round((factor - 1.0) * 100.0, 2),
-                "value": round(invested * factor, 2),
-            }
-        )
-    return points
+    return indexer, rate, (label or "").strip() or f"{instrument} {default_suffix}"
 
 
-def _build_pre_points(invested: float, rate: float, start: date, end: date) -> list[dict[str, Any]]:
-    """Build daily compounded points for a prefixed annual rate instrument."""
-    factor = 1.0
-    daily_factor = (1.0 + rate / 100.0) ** (1.0 / BUSINESS_DAYS_PER_YEAR)
-    points: list[dict[str, Any]] = []
-    for idx, day in enumerate(_weekdays_between(start, end)):
-        if idx > 0:
-            factor *= daily_factor
-        points.append(
-            {
-                "date": day.isoformat(),
-                "return_pct": round((factor - 1.0) * 100.0, 2),
-                "value": round(invested * factor, 2),
-            }
-        )
-    return points
+def _resolve_treasury_spec(
+    *,
+    treasury_bond: str,
+    fixed_rate: float | None,
+    label: str,
+) -> tuple[str, float, str]:
+    """Validate Tesouro Direto parameters and return ``(indexer, rate, display_label)``."""
+    bond = (treasury_bond or "").strip()
+    if bond not in ALLOWED_TREASURY_BONDS:
+        raise ValidationError("Título do Tesouro Direto inválido.")
+    if bond == "Tesouro Selic":
+        return "CDI", 100.0, (label or "").strip() or "Tesouro Selic"
+    if fixed_rate is None or fixed_rate <= 0:
+        raise ValidationError("Informe a taxa anual do título do Tesouro Direto.")
+    rate = float(fixed_rate)
+    if bond == "Tesouro Prefixado":
+        return "PRE", rate, (label or "").strip() or f"Tesouro Prefixado {rate:g}% a.a."
+    return "IPCA", rate, (label or "").strip() or f"Tesouro IPCA+ {rate:g}%"
 
 
-def _build_ipca_points(
-    invested: float,
+def _build_fixed_factors(
+    indexer: str,
     rate: float,
     start: date,
     end: date,
+    *,
+    cdi_daily: list[tuple[date, float]],
     ipca_monthly: list[tuple[date, float]],
-) -> list[dict[str, Any]]:
-    """Build daily compounded points for an IPCA + spread fixed-income instrument."""
-    factor = 1.0
-    ipca_by_month = {f"{day.year:04d}-{day.month:02d}": val for day, val in ipca_monthly}
-    fallback_monthly_ipca = ((1.0 + FALLBACK_IPCA_ANNUAL / 100.0) ** (1.0 / 12.0) - 1.0) * 100.0
-    daily_spread = (1.0 + rate / 100.0) ** (1.0 / BUSINESS_DAYS_PER_YEAR)
-    points: list[dict[str, Any]] = []
-    for idx, day in enumerate(_weekdays_between(start, end)):
-        if idx > 0:
-            ym = f"{day.year:04d}-{day.month:02d}"
-            monthly_ipca = ipca_by_month.get(ym, fallback_monthly_ipca)
-            bdays = max(1, _month_business_days(day.year, day.month))
-            daily_ipca = (1.0 + monthly_ipca / 100.0) ** (1.0 / bdays)
-            factor *= daily_ipca * daily_spread
-        points.append(
-            {
-                "date": day.isoformat(),
-                "return_pct": round((factor - 1.0) * 100.0, 2),
-                "value": round(invested * factor, 2),
-            }
-        )
-    return points
+) -> list[tuple[date, float]]:
+    """Dispatch daily growth factor generation for CDI, PRE, or IPCA indexers."""
+    if indexer == "CDI":
+        return _cdi_day_factors(rate, start, end, cdi_daily)
+    if indexer == "PRE":
+        return _pre_day_factors(rate, start, end)
+    return _ipca_day_factors(rate, start, end, ipca_monthly)
 
 
 def _build_fixed_income_curve(
@@ -375,35 +569,25 @@ def _build_fixed_income_curve(
     end: date,
     cdi_daily: list[tuple[date, float]],
     ipca_monthly: list[tuple[date, float]],
+    *,
+    downsample: bool = True,
 ) -> dict[str, Any]:
-    """Compute daily compounded fixed-income curve for CDI, PRE, or IPCA+."""
-    instrument = (item.fixed_instrument or "CDB").strip()
-    indexer = (item.fixed_indexer or "").strip().upper()
-    if instrument not in ALLOWED_FIXED_INSTRUMENTS:
-        raise ValidationError("Tipo de título de Renda Fixa inválido.")
-    if indexer not in ALLOWED_FIXED_INDEXERS:
-        raise ValidationError("Indexador de Renda Fixa inválido (use CDI, PRE ou IPCA).")
-    if item.fixed_rate is None or item.fixed_rate <= 0:
-        raise ValidationError("Informe uma taxa anual ou % do CDI maior que zero.")
-
-    rate = float(item.fixed_rate)
-    default_suffix = (
-        f"{rate:g}% CDI"
-        if indexer == "CDI"
-        else f"{rate:g}% a.a."
-        if indexer == "PRE"
-        else f"IPCA + {rate:g}%"
+    """Compute daily compounded fixed-income curve for CDI, PRE, or IPCA+ (with optional DCA)."""
+    indexer, rate, label = _resolve_fixed_income_spec(
+        fixed_instrument=item.fixed_instrument,
+        fixed_indexer=item.fixed_indexer,
+        fixed_rate=item.fixed_rate,
+        label=item.label,
     )
-    label = (item.label or "").strip() or f"{instrument} {default_suffix}"
-
-    if indexer == "CDI":
-        raw_points = _build_cdi_points(item.invested_amount, rate, start, end, cdi_daily)
-    elif indexer == "PRE":
-        raw_points = _build_pre_points(item.invested_amount, rate, start, end)
-    else:
-        raw_points = _build_ipca_points(item.invested_amount, rate, start, end, ipca_monthly)
+    monthly = float(item.monthly_contribution or 0.0)
+    factors = _build_fixed_factors(
+        indexer, rate, start, end, cdi_daily=cdi_daily, ipca_monthly=ipca_monthly
+    )
+    cashflows = _build_dca_cashflows(start, end, item.invested_amount, monthly)
+    raw_points = _replay_daily_factors(factors, cashflows)
 
     final_value = raw_points[-1]["value"]
+    total_invested = raw_points[-1]["invested"]
     return {
         "id": item.id,
         "label": label,
@@ -411,13 +595,15 @@ def _build_fixed_income_curve(
         "requested_date": item.purchase_date,
         "effective_date": raw_points[0]["date"],
         "invested_amount": round(item.invested_amount, 2),
+        "monthly_contribution": round(monthly, 2),
+        "total_invested": total_invested,
         "initial_price": round(item.invested_amount, 2),
         "current_price": final_value,
         "final_value": final_value,
-        "profit_loss": round(final_value - item.invested_amount, 2),
+        "profit_loss": round(final_value - total_invested, 2),
         "return_pct": raw_points[-1]["return_pct"],
         "used_custom_price": False,
-        "points": _downsample_points(raw_points),
+        "points": _downsample_points(raw_points) if downsample else raw_points,
     }
 
 
@@ -427,28 +613,24 @@ def _build_treasury_curve(
     end: date,
     cdi_daily: list[tuple[date, float]],
     ipca_monthly: list[tuple[date, float]],
+    *,
+    downsample: bool = True,
 ) -> dict[str, Any]:
     """Compute daily compounded curve for Tesouro Direto (Selic, Prefixado, or IPCA+)."""
-    bond = (item.treasury_bond or "").strip()
-    if bond not in ALLOWED_TREASURY_BONDS:
-        raise ValidationError("Título do Tesouro Direto inválido.")
+    indexer, rate, label = _resolve_treasury_spec(
+        treasury_bond=item.treasury_bond,
+        fixed_rate=item.fixed_rate,
+        label=item.label,
+    )
+    monthly = float(item.monthly_contribution or 0.0)
+    factors = _build_fixed_factors(
+        indexer, rate, start, end, cdi_daily=cdi_daily, ipca_monthly=ipca_monthly
+    )
+    cashflows = _build_dca_cashflows(start, end, item.invested_amount, monthly)
+    raw_points = _replay_daily_factors(factors, cashflows)
 
-    if bond == "Tesouro Selic":
-        raw_points = _build_cdi_points(item.invested_amount, 100.0, start, end, cdi_daily)
-        default_label = "Tesouro Selic"
-    else:
-        if item.fixed_rate is None or item.fixed_rate <= 0:
-            raise ValidationError("Informe a taxa anual do título do Tesouro Direto.")
-        rate = float(item.fixed_rate)
-        if bond == "Tesouro Prefixado":
-            raw_points = _build_pre_points(item.invested_amount, rate, start, end)
-            default_label = f"Tesouro Prefixado {rate:g}% a.a."
-        else:
-            raw_points = _build_ipca_points(item.invested_amount, rate, start, end, ipca_monthly)
-            default_label = f"Tesouro IPCA+ {rate:g}%"
-
-    label = (item.label or "").strip() or default_label
     final_value = raw_points[-1]["value"]
+    total_invested = raw_points[-1]["invested"]
     return {
         "id": item.id,
         "label": label,
@@ -456,13 +638,15 @@ def _build_treasury_curve(
         "requested_date": item.purchase_date,
         "effective_date": raw_points[0]["date"],
         "invested_amount": round(item.invested_amount, 2),
+        "monthly_contribution": round(monthly, 2),
+        "total_invested": total_invested,
         "initial_price": round(item.invested_amount, 2),
         "current_price": final_value,
         "final_value": final_value,
-        "profit_loss": round(final_value - item.invested_amount, 2),
+        "profit_loss": round(final_value - total_invested, 2),
         "return_pct": raw_points[-1]["return_pct"],
         "used_custom_price": False,
-        "points": _downsample_points(raw_points),
+        "points": _downsample_points(raw_points) if downsample else raw_points,
     }
 
 
@@ -479,42 +663,170 @@ def _build_cdi_benchmark(
     start: date,
     end: date,
     cdi_daily: list[tuple[date, float]],
+    *,
+    cashflows: dict[date, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build a percentage return benchmark series for 100% CDI."""
-    factor = 1.0
-    points: list[dict[str, Any]] = []
-    cdi_in_range = [(day, val) for day, val in cdi_daily if start <= day <= end]
-    if cdi_in_range:
-        points.append({"date": start.isoformat(), "return_pct": 0.0})
-        for day, daily_pct in cdi_in_range:
-            if day > start:
-                factor *= 1.0 + daily_pct / 100.0
-                points.append(
-                    {"date": day.isoformat(), "return_pct": round((factor - 1.0) * 100.0, 2)}
-                )
-    else:
-        daily_factor = (1.0 + FALLBACK_CDI_ANNUAL / 100.0) ** (1.0 / BUSINESS_DAYS_PER_YEAR)
-        for idx, day in enumerate(_weekdays_between(start, end)):
-            if idx > 0:
-                factor *= daily_factor
-            points.append({"date": day.isoformat(), "return_pct": round((factor - 1.0) * 100.0, 2)})
-    return _downsample_points(points)
+    """Build a 100% CDI benchmark series (supporting lump-sum, DCA, or custom cash flows)."""
+    factors = _cdi_day_factors(100.0, start, end, cdi_daily)
+    flows = cashflows or {start: 1000.0}
+    raw_points = _replay_daily_factors(factors, flows)
+    return _downsample_points(raw_points)
 
 
 def _build_ibov_benchmark(
     rows: list[tuple[str, float, float]],
     start_iso: str,
+    *,
+    cashflows: dict[date, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build a percentage return benchmark series for Ibovespa."""
+    """Build an Ibovespa benchmark series (supporting lump-sum, DCA, or custom cash flows)."""
     sliced = _slice_from_purchase_date(rows, start_iso)
     if not sliced:
         return []
-    base = sliced[0][1]
-    points = [
-        {"date": day, "return_pct": round(((close_val / base) - 1.0) * 100.0, 2)}
-        for day, close_val, _adj in sliced
-    ]
-    return _downsample_points(points)
+    flows = cashflows or {date.fromisoformat(sliced[0][0]): 1000.0}
+    raw_points = _replay_market_cashflows(sliced, flows, use_adj=False)
+    return _downsample_points(raw_points)
+
+
+def _consolidate_asset_curves(
+    asset_curves: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+    """Sum per-asset daily curves into a unified portfolio curve, summary, and asset breakdown."""
+    all_dates = sorted({pt["date"] for curve in asset_curves for pt in curve["points"]})
+    pointers = [0] * len(asset_curves)
+    latest_vals = [0.0] * len(asset_curves)
+    latest_invs = [0.0] * len(asset_curves)
+    consolidated: list[dict[str, Any]] = []
+
+    for day in all_dates:
+        for idx, curve in enumerate(asset_curves):
+            pts = curve["points"]
+            while pointers[idx] < len(pts) and pts[pointers[idx]]["date"] <= day:
+                latest_vals[idx] = float(pts[pointers[idx]]["value"])
+                latest_invs[idx] = float(pts[pointers[idx]]["invested"])
+                pointers[idx] += 1
+        total_val = sum(latest_vals)
+        total_inv = sum(latest_invs)
+        ret_pct = ((total_val / total_inv) - 1.0) * 100.0 if total_inv > 0 else 0.0
+        consolidated.append(
+            {
+                "date": day,
+                "value": round(total_val, 2),
+                "invested": round(total_inv, 2),
+                "return_pct": round(ret_pct, 2),
+            }
+        )
+
+    final_val = consolidated[-1]["value"]
+    total_inv = consolidated[-1]["invested"]
+    profit_loss = round(final_val - total_inv, 2)
+    summary = {
+        "start_date": consolidated[0]["date"],
+        "end_date": consolidated[-1]["date"],
+        "total_invested": total_inv,
+        "final_value": final_val,
+        "profit_loss": profit_loss,
+        "return_pct": consolidated[-1]["return_pct"],
+    }
+
+    breakdown: list[dict[str, Any]] = []
+    for curve in asset_curves:
+        last_pt = curve["points"][-1]
+        a_val = float(last_pt["value"])
+        a_inv = float(last_pt["invested"])
+        a_pl = round(a_val - a_inv, 2)
+        a_ret = round(((a_val / a_inv) - 1.0) * 100.0, 2) if a_inv > 0 else 0.0
+        weight = round((a_val / final_val) * 100.0, 2) if final_val > 0 else 0.0
+        breakdown.append(
+            {
+                "id": curve["id"],
+                "label": curve["label"],
+                "asset_kind": curve["asset_kind"],
+                "invested": round(a_inv, 2),
+                "final_value": round(a_val, 2),
+                "profit_loss": a_pl,
+                "return_pct": a_ret,
+                "weight_pct": weight,
+            }
+        )
+    breakdown.sort(key=lambda row: -row["final_value"])
+    return _downsample_points(consolidated), summary, breakdown
+
+
+def _group_complete_transactions(
+    payload: PortfolioSimulationRequestPayload,
+    today: date,
+) -> tuple[list[dict[str, Any]], dict[date, float], date]:
+    """Validate and group dated Buy/Sell ledger rows by canonical asset key."""
+    grouped: dict[str, dict[str, Any]] = {}
+    portfolio_flows: dict[date, float] = defaultdict(float)
+    earliest_date = today
+
+    for tx in payload.transactions:
+        if tx.asset_kind not in SIMULATOR_ALL_KINDS:
+            raise ValidationError(f"Tipo de ativo não suportado no simulador: {tx.asset_kind}")
+        op = (tx.operation or "Compra").strip()
+        if op not in PORTFOLIO_OPERATIONS:
+            raise ValidationError("Operação inválida (use 'Compra' ou 'Venda').")
+        tx_date = _parse_purchase_date(tx.date)
+        earliest_date = min(earliest_date, tx_date)
+        signed_amount = float(tx.amount) if op == "Compra" else -float(tx.amount)
+        portfolio_flows[tx_date] += signed_amount
+
+        if tx.asset_kind == "Renda Fixa":
+            indexer, rate, label = _resolve_fixed_income_spec(
+                fixed_instrument=tx.fixed_instrument,
+                fixed_indexer=tx.fixed_indexer,
+                fixed_rate=tx.fixed_rate,
+                label=tx.label,
+            )
+            key = f"RF|{label}"
+            meta: dict[str, Any] = {
+                "kind": "Renda Fixa",
+                "label": label,
+                "indexer": indexer,
+                "rate": rate,
+            }
+        elif tx.asset_kind == "Tesouro Direto":
+            indexer, rate, label = _resolve_treasury_spec(
+                treasury_bond=tx.treasury_bond,
+                fixed_rate=tx.fixed_rate,
+                label=tx.label,
+            )
+            key = f"TD|{label}"
+            meta = {
+                "kind": "Tesouro Direto",
+                "label": label,
+                "indexer": indexer,
+                "rate": rate,
+            }
+        elif tx.asset_kind == "Moeda":
+            code = (tx.currency_code or "").strip().upper()
+            key = f"FX|{code}"
+            meta = {
+                "kind": "Moeda",
+                "label": (tx.label or "").strip() or code,
+                "currency_code": code,
+                "symbol": "",
+            }
+        else:
+            clean_sym = (tx.symbol or "").strip().upper()
+            key = f"MKT|{tx.asset_kind}|{clean_sym}"
+            meta = {
+                "kind": tx.asset_kind,
+                "label": (tx.label or "").strip() or clean_sym,
+                "symbol": clean_sym,
+                "currency_code": "",
+            }
+
+        entry = grouped.setdefault(
+            key,
+            {"id": tx.id, "meta": meta, "start": tx_date, "flows": defaultdict(float)},
+        )
+        entry["start"] = min(entry["start"], tx_date)
+        entry["flows"][tx_date] += signed_amount
+
+    return list(grouped.values()), dict(portfolio_flows), earliest_date
 
 
 class SimulatorService:
@@ -691,20 +1003,63 @@ class SimulatorService:
         )
 
         async def _run(client: httpx.AsyncClient) -> dict[str, Any]:
-            cdi_daily = (
-                await _fetch_bcb_series(client, 12, earliest_date, today) if needs_cdi else []
-            )
-            ipca_monthly = (
-                await _fetch_bcb_series(
+            async def _fetch_cdi() -> list[tuple[date, float]]:
+                return (
+                    await _fetch_bcb_series(client, 12, earliest_date, today) if needs_cdi else []
+                )
+
+            async def _fetch_ipca() -> list[tuple[date, float]]:
+                if not needs_ipca:
+                    return []
+                return await _fetch_bcb_series(
                     client, 433, date(earliest_date.year, earliest_date.month, 1), today
                 )
-                if needs_ipca
-                else []
-            )
+
+            async def _fetch_ibov() -> tuple[str, list[tuple[str, float, float]]] | None:
+                if not payload.include_ibov:
+                    return None
+                return await _fetch_yahoo_history(client, "^BVSP", earliest_date, today)
 
             fx_cache: dict[date, list[tuple[str, float, float]]] = {}
+            market_indices = [
+                idx
+                for idx, it in enumerate(payload.items)
+                if it.asset_kind not in {"Renda Fixa", "Tesouro Direto"}
+            ]
+
+            async def _fetch_item_series(
+                idx: int,
+            ) -> tuple[int, str, list[tuple[str, float, float]]]:
+                it = payload.items[idx]
+                lbl, rows = await self._resolve_market_series(
+                    client,
+                    asset_kind=it.asset_kind,
+                    symbol=it.symbol,
+                    currency_code=it.currency_code,
+                    start=parsed_dates[idx],
+                    end=today,
+                    fx_cache=fx_cache,
+                )
+                return idx, lbl, rows
+
+            async def _fetch_benchmarks() -> tuple[
+                list[tuple[date, float]],
+                list[tuple[date, float]],
+                tuple[str, list[tuple[str, float, float]]] | None,
+            ]:
+                cdi = await _fetch_cdi()
+                ipca = await _fetch_ipca()
+                ibov = await _fetch_ibov()
+                return cdi, ipca, ibov
+
+            market_resolved = await _gather_coros(
+                [_fetch_item_series(idx) for idx in market_indices]
+            )
+            cdi_daily, ipca_monthly, ibov_res = await _fetch_benchmarks()
+            market_by_idx = {idx: (lbl, rows) for idx, lbl, rows in market_resolved}
+
             results: list[dict[str, Any]] = []
-            for item, start in zip(payload.items, parsed_dates, strict=True):
+            for idx, (item, start) in enumerate(zip(payload.items, parsed_dates, strict=True)):
                 if item.asset_kind == "Renda Fixa":
                     results.append(
                         _build_fixed_income_curve(item, start, today, cdi_daily, ipca_monthly)
@@ -715,26 +1070,28 @@ class SimulatorService:
                         _build_treasury_curve(item, start, today, cdi_daily, ipca_monthly)
                     )
                     continue
-                resolved_label, rows = await self._resolve_market_series(
-                    client,
-                    asset_kind=item.asset_kind,
-                    symbol=item.symbol,
-                    currency_code=item.currency_code,
-                    start=start,
-                    end=today,
-                    fx_cache=fx_cache,
-                )
+                resolved_label, rows = market_by_idx[idx]
                 sliced = _slice_from_purchase_date(rows, start.isoformat())
                 display_label = (item.label or "").strip() or resolved_label
                 results.append(_build_market_curve(item, display_label, sliced))
 
+            first_item = payload.items[0]
+            bench_flows = _build_dca_cashflows(
+                earliest_date,
+                today,
+                first_item.invested_amount,
+                float(first_item.monthly_contribution or 0.0),
+            )
             benchmarks: dict[str, list[dict[str, Any]]] = {}
             if payload.include_cdi:
-                benchmarks["cdi"] = _build_cdi_benchmark(earliest_date, today, cdi_daily)
+                benchmarks["cdi"] = _build_cdi_benchmark(
+                    earliest_date, today, cdi_daily, cashflows=bench_flows
+                )
             if payload.include_ibov:
-                ibov_res = await _fetch_yahoo_history(client, "^BVSP", earliest_date, today)
                 benchmarks["ibov"] = (
-                    _build_ibov_benchmark(ibov_res[1], earliest_date.isoformat())
+                    _build_ibov_benchmark(
+                        ibov_res[1], earliest_date.isoformat(), cashflows=bench_flows
+                    )
                     if ibov_res is not None
                     else []
                 )
@@ -745,6 +1102,283 @@ class SimulatorService:
             return await _run(http_client)
         async with httpx.AsyncClient() as client:
             return await _run(client)
+
+    async def simulate_portfolio(
+        self,
+        payload: PortfolioSimulationRequestPayload,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> dict[str, Any]:
+        """Simulate a multi-asset portfolio in simplified (%) or complete (ledger) mode.
+
+        Args:
+            payload: Portfolio simulation configuration and optional benchmark flags.
+            http_client: Optional ``httpx.AsyncClient`` override for testing.
+
+        Returns:
+            Dictionary with ``mode``, ``summary``, ``points``, ``assets``, and ``benchmarks``.
+
+        Raises:
+            ValidationError: If inputs are invalid or market history is unavailable.
+        """
+        mode = (payload.mode or "").strip().lower()
+        if mode not in PORTFOLIO_MODES:
+            raise ValidationError("Modo de simulação inválido (use 'simplified' ou 'complete').")
+
+        if http_client is not None:
+            if mode == "simplified":
+                return await self._simulate_simplified_portfolio(http_client, payload)
+            return await self._simulate_complete_portfolio(http_client, payload)
+        async with httpx.AsyncClient() as client:
+            if mode == "simplified":
+                return await self._simulate_simplified_portfolio(client, payload)
+            return await self._simulate_complete_portfolio(client, payload)
+
+    async def _simulate_simplified_portfolio(
+        self,
+        client: httpx.AsyncClient,
+        payload: PortfolioSimulationRequestPayload,
+    ) -> dict[str, Any]:
+        """Simulate a Buy & Hold portfolio defined by percentage weights and optional DCA."""
+        if not payload.allocations:
+            raise ValidationError("Adicione pelo menos um ativo à carteira simulada.")
+        if not payload.start_date:
+            raise ValidationError("Informe a data inicial da simulação.")
+        start = _parse_purchase_date(payload.start_date)
+        today = datetime.now(tz=UTC).date()
+
+        total_weight = sum(float(a.weight_pct) for a in payload.allocations)
+        if abs(total_weight - 100.0) > WEIGHT_SUM_TOLERANCE:
+            raise ValidationError(
+                f"A soma dos percentuais deve ser 100% (atual: {total_weight:.1f}%)."
+            )
+
+        items: list[SimulatorItemPayload] = []
+        for alloc in payload.allocations:
+            if alloc.asset_kind not in SIMULATOR_ALL_KINDS:
+                raise ValidationError(
+                    f"Tipo de ativo não suportado no simulador: {alloc.asset_kind}"
+                )
+            share = float(alloc.weight_pct) / total_weight
+            items.append(
+                SimulatorItemPayload(
+                    id=alloc.id,
+                    asset_kind=alloc.asset_kind,
+                    purchase_date=start.isoformat(),
+                    invested_amount=max(0.01, float(payload.initial_amount) * share),
+                    monthly_contribution=float(payload.monthly_contribution) * share,
+                    symbol=alloc.symbol,
+                    currency_code=alloc.currency_code,
+                    fixed_instrument=alloc.fixed_instrument,
+                    fixed_indexer=alloc.fixed_indexer,
+                    fixed_rate=alloc.fixed_rate,
+                    treasury_bond=alloc.treasury_bond,
+                    label=alloc.label,
+                )
+            )
+
+        needs_cdi = payload.include_cdi or any(
+            (it.asset_kind == "Renda Fixa" and it.fixed_indexer.strip().upper() == "CDI")
+            or (it.asset_kind == "Tesouro Direto" and it.treasury_bond.strip() == "Tesouro Selic")
+            for it in items
+        )
+        needs_ipca = any(
+            (it.asset_kind == "Renda Fixa" and it.fixed_indexer.strip().upper() == "IPCA")
+            or (it.asset_kind == "Tesouro Direto" and it.treasury_bond.strip() == "Tesouro IPCA+")
+            for it in items
+        )
+
+        async def _fetch_cdi() -> list[tuple[date, float]]:
+            return await _fetch_bcb_series(client, 12, start, today) if needs_cdi else []
+
+        async def _fetch_ipca() -> list[tuple[date, float]]:
+            if not needs_ipca:
+                return []
+            return await _fetch_bcb_series(client, 433, date(start.year, start.month, 1), today)
+
+        async def _fetch_ibov() -> tuple[str, list[tuple[str, float, float]]] | None:
+            if not payload.include_ibov:
+                return None
+            return await _fetch_yahoo_history(client, "^BVSP", start, today)
+
+        fx_cache: dict[date, list[tuple[str, float, float]]] = {}
+        market_indices = [
+            idx
+            for idx, it in enumerate(items)
+            if it.asset_kind not in {"Renda Fixa", "Tesouro Direto"}
+        ]
+
+        async def _fetch_alloc(idx: int) -> tuple[int, str, list[tuple[str, float, float]]]:
+            it = items[idx]
+            lbl, rows = await self._resolve_market_series(
+                client,
+                asset_kind=it.asset_kind,
+                symbol=it.symbol,
+                currency_code=it.currency_code,
+                start=start,
+                end=today,
+                fx_cache=fx_cache,
+            )
+            return idx, lbl, rows
+
+        market_resolved = await _gather_coros([_fetch_alloc(idx) for idx in market_indices])
+        cdi_daily = await _fetch_cdi()
+        ipca_monthly = await _fetch_ipca()
+        ibov_res = await _fetch_ibov()
+        market_by_idx = {idx: (lbl, rows) for idx, lbl, rows in market_resolved}
+
+        asset_curves: list[dict[str, Any]] = []
+        for idx, it in enumerate(items):
+            if it.asset_kind == "Renda Fixa":
+                asset_curves.append(
+                    _build_fixed_income_curve(
+                        it, start, today, cdi_daily, ipca_monthly, downsample=False
+                    )
+                )
+            elif it.asset_kind == "Tesouro Direto":
+                asset_curves.append(
+                    _build_treasury_curve(
+                        it, start, today, cdi_daily, ipca_monthly, downsample=False
+                    )
+                )
+            else:
+                resolved_label, rows = market_by_idx[idx]
+                sliced = _slice_from_purchase_date(rows, start.isoformat())
+                display_label = (it.label or "").strip() or resolved_label
+                asset_curves.append(
+                    _build_market_curve(it, display_label, sliced, downsample=False)
+                )
+
+        points, summary, breakdown = _consolidate_asset_curves(asset_curves)
+        bench_flows = _build_dca_cashflows(
+            start, today, float(payload.initial_amount), float(payload.monthly_contribution)
+        )
+        benchmarks: dict[str, list[dict[str, Any]]] = {}
+        if payload.include_cdi:
+            benchmarks["cdi"] = _build_cdi_benchmark(start, today, cdi_daily, cashflows=bench_flows)
+        if payload.include_ibov:
+            benchmarks["ibov"] = (
+                _build_ibov_benchmark(ibov_res[1], start.isoformat(), cashflows=bench_flows)
+                if ibov_res is not None
+                else []
+            )
+        return {
+            "mode": "simplified",
+            "summary": summary,
+            "points": points,
+            "assets": breakdown,
+            "benchmarks": benchmarks,
+        }
+
+    async def _simulate_complete_portfolio(
+        self,
+        client: httpx.AsyncClient,
+        payload: PortfolioSimulationRequestPayload,
+    ) -> dict[str, Any]:
+        """Simulate a portfolio from dated Buy/Sell transactions entered in spreadsheet mode."""
+        if not payload.transactions:
+            raise ValidationError("Adicione pelo menos um lançamento na planilha simulada.")
+        today = datetime.now(tz=UTC).date()
+        group_list, portfolio_flows, earliest_date = _group_complete_transactions(payload, today)
+
+        needs_cdi = payload.include_cdi or any(
+            g["meta"].get("indexer") == "CDI" for g in group_list
+        )
+        needs_ipca = any(g["meta"].get("indexer") == "IPCA" for g in group_list)
+
+        async def _fetch_cdi() -> list[tuple[date, float]]:
+            return await _fetch_bcb_series(client, 12, earliest_date, today) if needs_cdi else []
+
+        async def _fetch_ipca() -> list[tuple[date, float]]:
+            if not needs_ipca:
+                return []
+            return await _fetch_bcb_series(
+                client, 433, date(earliest_date.year, earliest_date.month, 1), today
+            )
+
+        async def _fetch_ibov() -> tuple[str, list[tuple[str, float, float]]] | None:
+            if not payload.include_ibov:
+                return None
+            return await _fetch_yahoo_history(client, "^BVSP", earliest_date, today)
+
+        fx_cache: dict[date, list[tuple[str, float, float]]] = {}
+        market_indices = [
+            idx
+            for idx, grp in enumerate(group_list)
+            if grp["meta"]["kind"] not in {"Renda Fixa", "Tesouro Direto"}
+        ]
+
+        async def _fetch_group(idx: int) -> tuple[int, str, list[tuple[str, float, float]]]:
+            grp = group_list[idx]
+            meta = grp["meta"]
+            lbl, rows = await self._resolve_market_series(
+                client,
+                asset_kind=meta["kind"],
+                symbol=meta["symbol"],
+                currency_code=meta["currency_code"],
+                start=grp["start"],
+                end=today,
+                fx_cache=fx_cache,
+            )
+            return idx, lbl, rows
+
+        market_resolved = await _gather_coros([_fetch_group(idx) for idx in market_indices])
+        cdi_daily = await _fetch_cdi()
+        ipca_monthly = await _fetch_ipca()
+        ibov_res = await _fetch_ibov()
+        market_by_idx = {idx: (lbl, rows) for idx, lbl, rows in market_resolved}
+
+        asset_curves: list[dict[str, Any]] = []
+        for idx, grp in enumerate(group_list):
+            meta = grp["meta"]
+            flows = dict(grp["flows"])
+            if meta["kind"] in {"Renda Fixa", "Tesouro Direto"}:
+                factors = _build_fixed_factors(
+                    meta["indexer"],
+                    meta["rate"],
+                    grp["start"],
+                    today,
+                    cdi_daily=cdi_daily,
+                    ipca_monthly=ipca_monthly,
+                )
+                raw_points = _replay_daily_factors(factors, flows)
+                display_label = meta["label"]
+            else:
+                resolved_label, rows = market_by_idx[idx]
+                sliced = _slice_from_purchase_date(rows, grp["start"].isoformat())
+                raw_points = _replay_market_cashflows(sliced, flows, use_adj=True)
+                display_label = meta["label"] or resolved_label
+
+            asset_curves.append(
+                {
+                    "id": grp["id"],
+                    "label": display_label,
+                    "asset_kind": meta["kind"],
+                    "points": raw_points,
+                }
+            )
+
+        points, summary, breakdown = _consolidate_asset_curves(asset_curves)
+        benchmarks: dict[str, list[dict[str, Any]]] = {}
+        if payload.include_cdi:
+            benchmarks["cdi"] = _build_cdi_benchmark(
+                earliest_date, today, cdi_daily, cashflows=portfolio_flows
+            )
+        if payload.include_ibov:
+            benchmarks["ibov"] = (
+                _build_ibov_benchmark(
+                    ibov_res[1], earliest_date.isoformat(), cashflows=portfolio_flows
+                )
+                if ibov_res is not None
+                else []
+            )
+        return {
+            "mode": "complete",
+            "summary": summary,
+            "points": points,
+            "assets": breakdown,
+            "benchmarks": benchmarks,
+        }
 
     async def _fetch_asset_daily_prices(
         self,

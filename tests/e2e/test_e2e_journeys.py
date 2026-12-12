@@ -538,3 +538,99 @@ def test_e2e_performance_periods_and_custom_range_journey(
 
 async def _async_empty_dict() -> dict[str, float]:
     return {}
+
+
+@pytest.mark.e2e
+def test_e2e_portfolio_simulator_simplified_and_complete_journey(
+    isolated_db: Path,
+    inline_threadpool: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E2E: Guest runs simplified (%) DCA and complete (Buy/Sell) portfolio simulations."""
+    _ = (isolated_db, inline_threadpool)
+
+    async def _empty_bcb(*_args: object, **_kwargs: object) -> list[object]:
+        return []
+
+    monkeypatch.setattr(
+        "wealth_watcher.services.simulator_service._fetch_bcb_series",
+        _empty_bcb,
+    )
+    client = AsgiClient(create_app())
+    assert client.request("POST", "/api/auth/guest").status_code == 200
+
+    # 1. Simplified mode (%) with monthly DCA + CDI benchmark
+    simp = client.request(
+        "POST",
+        "/api/simulator/portfolio",
+        json_body={
+            "mode": "simplified",
+            "start_date": "2025-01-02",
+            "initial_amount": 10000.0,
+            "monthly_contribution": 500.0,
+            "allocations": [
+                {
+                    "id": "a1",
+                    "asset_kind": "Renda Fixa",
+                    "weight_pct": 60.0,
+                    "fixed_instrument": "CDB",
+                    "fixed_indexer": "CDI",
+                    "fixed_rate": 110.0,
+                },
+                {
+                    "id": "a2",
+                    "asset_kind": "Tesouro Direto",
+                    "weight_pct": 40.0,
+                    "treasury_bond": "Tesouro Prefixado",
+                    "fixed_rate": 13.0,
+                },
+            ],
+            "include_cdi": True,
+            "include_ibov": False,
+        },
+    )
+    assert simp.status_code == 200
+    simp_body = simp.json()
+    assert simp_body["mode"] == "simplified"
+    assert simp_body["summary"]["total_invested"] > 10000.0
+    assert simp_body["summary"]["final_value"] > simp_body["summary"]["total_invested"]
+    assert len(simp_body["assets"]) == 2
+    assert len(simp_body["benchmarks"]["cdi"]) >= 2
+
+    # 2. Complete spreadsheet mode (Compra + Venda)
+    comp = client.request(
+        "POST",
+        "/api/simulator/portfolio",
+        json_body={
+            "mode": "complete",
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": "2025-01-02",
+                    "operation": "Compra",
+                    "amount": 6000.0,
+                    "asset_kind": "Renda Fixa",
+                    "fixed_instrument": "CDB",
+                    "fixed_indexer": "PRE",
+                    "fixed_rate": 12.0,
+                },
+                {
+                    "id": "t2",
+                    "date": "2025-06-02",
+                    "operation": "Venda",
+                    "amount": 2000.0,
+                    "asset_kind": "Renda Fixa",
+                    "fixed_instrument": "CDB",
+                    "fixed_indexer": "PRE",
+                    "fixed_rate": 12.0,
+                },
+            ],
+            "include_cdi": False,
+            "include_ibov": False,
+        },
+    )
+    assert comp.status_code == 200
+    comp_body = comp.json()
+    assert comp_body["mode"] == "complete"
+    assert comp_body["summary"]["final_value"] > 0
+    assert len(comp_body["assets"]) == 1
