@@ -177,7 +177,11 @@ def _classify_b3_ticker_online(
     *,
     http_client: httpx.Client | None = None,
 ) -> tuple[str, str] | None:
-    """Resolve an ambiguous B3 ``*11`` ticker into ``(asset_type, official_name)`` via Yahoo."""
+    """Resolve an ambiguous B3 ``*11`` ticker into ``(asset_type, official_name)`` via Yahoo.
+
+    Returns:
+        Tuple ``(asset_type, official_name)`` if resolved, otherwise ``None``.
+    """
     cached = _TICKER_CLASS_CACHE.get(ticker)
     if cached is not None:
         return cached
@@ -239,7 +243,11 @@ def _infer_b3_asset_type(
     http_client: httpx.Client | None = None,
     resolve_online: bool = True,
 ) -> tuple[str, str]:
-    """Infer ``(asset_type, enriched_product)`` from a B3 product description and ticker."""
+    """Infer ``(asset_type, enriched_product)`` from a B3 product description and ticker.
+
+    Returns:
+        Tuple ``(asset_type, enriched_product)``.
+    """
     norm_prod = _norm(product)
     result = "Ação"
     enriched = product

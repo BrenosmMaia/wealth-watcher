@@ -121,8 +121,9 @@ async def upstream_get(
 ) -> httpx.Response | None:
     """Perform a rate-limit-aware async GET with pacing, 429/503 backoff, and cooldown.
 
-    Returns the HTTP 200 ``httpx.Response`` on success, or ``None`` after logging a
-    structured ``WARNING`` on failure or active rate-limit cooldown.
+    Returns:
+        HTTP 200 ``httpx.Response`` on success, or ``None`` after logging a structured
+        ``WARNING`` on failure or active rate-limit cooldown.
     """
     now_fn = clock or time.monotonic
     sleep_fn = sleeper or asyncio.sleep
@@ -187,7 +188,11 @@ async def upstream_get_json(
     clock: Callable[[], float] | None = None,
     sleeper: Callable[[float], Awaitable[None]] | None = None,
 ) -> Any:  # noqa: ANN401
-    """Perform ``upstream_get`` and decode JSON safely, logging a WARNING on parse failure."""
+    """Perform ``upstream_get`` and decode JSON safely, logging a WARNING on parse failure.
+
+    Returns:
+        Decoded JSON payload on success, or ``None`` on HTTP/parse failure.
+    """
     resp = await upstream_get(
         client,
         url,
