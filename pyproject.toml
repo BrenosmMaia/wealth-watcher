@@ -7,7 +7,7 @@ packages = ["src/wealth_watcher"]
 
 [project]
 name = "wealth-watcher"
-version = "0.6.1"
+version = "1.0.0"
 description = "Webapp de acompanhamento de carteira de investimentos"
 requires-python = ">=3.12"
 dependencies = [
@@ -58,6 +58,8 @@ target-version = "py312"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
+preview = true
+explicit-preview-rules = true
 select = [
     "E",     # pycodestyle errors
     "W",     # pycodestyle warnings
@@ -65,6 +67,13 @@ select = [
     "I",     # isort
     "N",     # pep8-naming
     "D",     # pydocstyle (Google convention)
+    "DOC102", # pydoclint: extraneous parameter
+    "DOC201", # pydoclint: missing returns
+    "DOC202", # pydoclint: extraneous returns
+    "DOC402", # pydoclint: missing yields
+    "DOC403", # pydoclint: extraneous yields
+    "DOC501", # pydoclint: missing exception
+    "DOC502", # pydoclint: extraneous exception
     "UP",    # pyupgrade
     "ANN",   # flake8-annotations
     "ASYNC", # flake8-async
@@ -73,6 +82,8 @@ select = [
     "A",     # flake8-builtins
     "C4",    # flake8-comprehensions
     "DTZ",   # flake8-datetimez
+    "G",     # flake8-logging-format
+    "LOG",   # flake8-logging
     "T20",   # flake8-print
     "PT",    # flake8-pytest-style
     "Q",     # flake8-quotes
@@ -82,6 +93,7 @@ select = [
     "TID",   # flake8-tidy-imports
     "ARG",   # flake8-unused-arguments
     "PTH",   # flake8-use-pathlib
+    "FAST",  # FastAPI-specific rules
     "PL",    # pylint (PLC, PLE, PLR, PLW)
     "TRY",   # tryceratops
     "PERF",  # perflint
