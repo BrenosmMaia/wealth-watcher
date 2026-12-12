@@ -93,14 +93,16 @@ def test_individual_fetchers_success_and_error_branches() -> None:
     )
     assert run_coro(_fetch_usd_brl(client_fx)) == 5.72
     clear_market_cache()
+    assert run_coro(_fetch_usd_brl(client_404)) is None
     assert run_coro(_fetch_usd_brl(client_err)) is None
 
-    # Selic/CDI: 200 ok, out-of-range ignored, and HTTP error
+    # Selic/CDI: 200 ok, out-of-range ignored, non-200, and HTTP error
     client_selic = cast(
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "14.25"}]))
     )
     assert run_coro(_fetch_selic_cdi(client_selic)) == 14.15
     clear_market_cache()
+    assert run_coro(_fetch_selic_cdi(client_404)) is None
     client_selic_bad = cast(
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "99.0"}]))
     )

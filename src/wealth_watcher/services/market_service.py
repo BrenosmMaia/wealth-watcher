@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.core.cache import HOT_CACHE_TTL_SECONDS, TTLCache
+from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.repositories import PriceRepository, SettingsRepository
 
 from .portfolio_service import PortfolioService, extract_ticker
@@ -92,6 +93,13 @@ async def _fetch_yahoo_quote(client: httpx.AsyncClient, symbol: str) -> dict[str
             timeout=8.0,
         )
         if resp.status_code != HTTP_OK:
+            log_upstream_error(
+                logger,
+                provider="yahoo",
+                target=safe_symbol,
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
             return None
         data = resp.json()
         meta = data.get("chart", {}).get("result", [{}])[0].get("meta", {})
@@ -107,8 +115,8 @@ async def _fetch_yahoo_quote(client: httpx.AsyncClient, symbol: str) -> dict[str
         }
         _yahoo_quote_cache.set(safe_symbol, result)
         return dict(result)
-    except (httpx.HTTPError, ValueError, KeyError, IndexError):
-        logger.debug("Yahoo Finance quote unavailable for %s", safe_symbol)
+    except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+        log_upstream_error(logger, provider="yahoo", target=safe_symbol, error=exc)
         return None
 
 
@@ -128,6 +136,13 @@ async def _fetch_coingecko_brl(client: httpx.AsyncClient, tickers: list[str]) ->
     try:
         resp = await client.get(url, timeout=8.0)
         if resp.status_code != HTTP_OK:
+            log_upstream_error(
+                logger,
+                provider="coingecko",
+                target=",".join(sorted(set(ids))),
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
             return {}
         payload = resp.json()
         return {
@@ -135,8 +150,10 @@ async def _fetch_coingecko_brl(client: httpx.AsyncClient, tickers: list[str]) ->
             for ticker, cg_id in COINGECKO_MAP.items()
             if cg_id in payload and "brl" in payload[cg_id]
         }
-    except (httpx.HTTPError, ValueError, KeyError):
-        logger.debug("CoinGecko prices unavailable")
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        log_upstream_error(
+            logger, provider="coingecko", target=",".join(sorted(set(ids))), error=exc
+        )
         return {}
 
 
@@ -152,8 +169,16 @@ async def _fetch_usd_brl(client: httpx.AsyncClient) -> float | None:
                 val = float(bid)
                 _macro_cache.set("usd_brl", val)
                 return val
-    except (httpx.HTTPError, ValueError, KeyError):
-        logger.debug("AwesomeAPI USD-BRL unavailable, falling back to Yahoo Finance")
+        else:
+            log_upstream_error(
+                logger,
+                provider="awesomeapi",
+                target="USD-BRL",
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        log_upstream_error(logger, provider="awesomeapi", target="USD-BRL", error=exc)
     fallback = await _fetch_yahoo_price(client, "USDBRL=X")
     if fallback is not None:
         _macro_cache.set("usd_brl", fallback)
@@ -177,8 +202,16 @@ async def _fetch_selic_cdi(client: httpx.AsyncClient) -> float | None:
                     val = round(max(0.1, selic - 0.10), 2)
                     _macro_cache.set("cdi_annual", val)
                     return val
-    except (httpx.HTTPError, ValueError, KeyError, IndexError):
-        logger.debug("BCB Selic endpoint unavailable")
+        else:
+            log_upstream_error(
+                logger,
+                provider="bcb",
+                target="sgs.432",
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
+    except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+        log_upstream_error(logger, provider="bcb", target="sgs.432", error=exc)
     return None
 
 
@@ -199,8 +232,16 @@ async def _fetch_ipca_12m(client: httpx.AsyncClient) -> float | None:
                     val = round(ipca, 2)
                     _macro_cache.set("ipca_annual", val)
                     return val
-    except (httpx.HTTPError, ValueError, KeyError, IndexError):
-        logger.debug("BCB IPCA endpoint unavailable")
+        else:
+            log_upstream_error(
+                logger,
+                provider="bcb",
+                target="sgs.13522",
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
+    except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+        log_upstream_error(logger, provider="bcb", target="sgs.13522", error=exc)
     return None
 
 
@@ -209,14 +250,21 @@ async def _fetch_coinbase_spot(client: httpx.AsyncClient, pair: str) -> float | 
     try:
         resp = await client.get(url, timeout=8.0)
         if resp.status_code != HTTP_OK:
+            log_upstream_error(
+                logger,
+                provider="coinbase",
+                target=pair,
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
             return None
         amount = resp.json().get("data", {}).get("amount")
         if amount is None:
             return None
         price = float(amount)
         return price if math.isfinite(price) and price > 0 else None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        logger.debug("Coinbase spot quote unavailable for %s", pair)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        log_upstream_error(logger, provider="coinbase", target=pair, error=exc)
         return None
 
 
@@ -495,9 +543,17 @@ class MarketService:
                     timeout=8.0,
                 )
                 if resp.status_code != HTTP_OK:
+                    log_upstream_error(
+                        logger,
+                        provider="yahoo-search",
+                        target=cleaned,
+                        status_code=resp.status_code,
+                        error=getattr(resp, "text", ""),
+                    )
                     return []
                 quotes = resp.json().get("quotes") or []
-            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                log_upstream_error(logger, provider="yahoo-search", target=cleaned, error=exc)
                 return []
 
             results: list[dict[str, Any]] = []

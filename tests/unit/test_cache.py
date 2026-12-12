@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 import pytest
@@ -13,6 +14,7 @@ from wealth_watcher.core.cache import (
     TTLCache,
     clear_all_caches,
 )
+from wealth_watcher.core.logging_utils import log_upstream_error
 
 pytestmark = pytest.mark.unit
 
@@ -93,3 +95,27 @@ def test_date_range_cache_superset_preservation_and_eviction() -> None:
     assert reg_cache.get("k") is None
     cache.clear()
     assert len(cache) == 0
+
+
+def test_log_upstream_error_formats_status_and_exception(caplog: pytest.LogCaptureFixture) -> None:
+    """Verify log_upstream_error emits structured single-line WARNING logs."""
+    test_logger = logging.getLogger("wealth_watcher.test_upstream")
+    with caplog.at_level(logging.WARNING, logger="wealth_watcher.test_upstream"):
+        log_upstream_error(
+            test_logger,
+            provider="coingecko",
+            target="bitcoin",
+            status_code=429,
+            error="Too Many\nRequests",
+        )
+        log_upstream_error(
+            test_logger,
+            provider="yahoo",
+            target="PETR4.SA",
+            error=RuntimeError("timeout"),
+        )
+    assert len(caplog.records) == 2
+    assert "provider=coingecko target=bitcoin status=429 detail=Too Many Requests" in (
+        caplog.records[0].message
+    )
+    assert "provider=yahoo target=PETR4.SA error=timeout" in caplog.records[1].message

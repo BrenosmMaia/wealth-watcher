@@ -16,6 +16,7 @@ import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
 from wealth_watcher.core.config import INSTITUTION_MAP
+from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.models.domain import ValidationError
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,13 @@ def _classify_b3_ticker_online(
                 timeout=4.0,
             )
             if resp.status_code != HTTP_OK:
+                log_upstream_error(
+                    logger,
+                    provider="yahoo-b3-meta",
+                    target=f"{ticker}.SA",
+                    status_code=resp.status_code,
+                    error=getattr(resp, "text", ""),
+                )
                 return None
             results = resp.json().get("chart", {}).get("result") or []
             if not results:
@@ -202,8 +210,8 @@ def _classify_b3_ticker_online(
                 r"\s+", " ", str(meta.get("longName") or meta.get("shortName") or "").strip()
             )
             name_norm = _norm(f"{meta.get('shortName') or ''} {meta.get('longName') or ''}")
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
-            logger.debug("Yahoo classification unavailable for %s", ticker)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
+            log_upstream_error(logger, provider="yahoo-b3-meta", target=f"{ticker}.SA", error=exc)
             return None
 
         if any(kw in name_norm for kw in FII_NAME_KEYWORDS):

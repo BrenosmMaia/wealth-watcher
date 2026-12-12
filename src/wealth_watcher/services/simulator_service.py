@@ -15,6 +15,7 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, DateRangeCache
+from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.models.domain import AssetState, ValidationError
 from wealth_watcher.models.schemas import (
     PortfolioSimulationRequestPayload,
@@ -202,6 +203,13 @@ async def _fetch_yahoo_history(
             timeout=HTTP_TIMEOUT_SECONDS,
         )
         if resp.status_code != HTTP_OK:
+            log_upstream_error(
+                logger,
+                provider="yahoo-history",
+                target=safe_symbol,
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
             return None
         results = resp.json().get("chart", {}).get("result") or []
         result = results[0] if results else None
@@ -230,8 +238,8 @@ async def _fetch_yahoo_history(
                 continue
             day_iso = datetime.fromtimestamp(int(ts), tz=UTC).date().isoformat()
             by_day[day_iso] = (close_val, adj_val)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
-        logger.debug("Yahoo Finance history unavailable for %s", safe_symbol)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
+        log_upstream_error(logger, provider="yahoo-history", target=safe_symbol, error=exc)
         return None
     else:
         rows = [(day, vals[0], vals[1]) for day, vals in sorted(by_day.items())]
@@ -268,6 +276,13 @@ async def _fetch_bcb_series(
                 timeout=HTTP_TIMEOUT_SECONDS,
             )
             if resp.status_code != HTTP_OK:
+                log_upstream_error(
+                    logger,
+                    provider="bcb",
+                    target=f"sgs.{series_id}",
+                    status_code=resp.status_code,
+                    error=getattr(resp, "text", ""),
+                )
                 return []
             payload = resp.json()
             for item in payload:
@@ -275,8 +290,8 @@ async def _fetch_bcb_series(
                 val = float(str(item["valor"]).replace(",", "."))
                 if math.isfinite(val):
                     rows.append((day, val))
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            logger.debug("BCB SGS series %s unavailable", series_id)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log_upstream_error(logger, provider="bcb", target=f"sgs.{series_id}", error=exc)
             return []
         window_start = window_end + timedelta(days=1)
     rows.sort(key=lambda pair: pair[0])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from datetime import UTC, datetime
 from typing import Any
@@ -10,7 +11,10 @@ from urllib.parse import quote
 import httpx
 
 from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
+from wealth_watcher.core.logging_utils import log_upstream_error
 from wealth_watcher.services.portfolio_service import PortfolioService
+
+logger = logging.getLogger(__name__)
 
 MONTHS_IN_YEAR = 12
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (WealthWatcher/2.0)"}
@@ -147,12 +151,20 @@ async def _fetch_yahoo_monthly_returns(
             headers=YAHOO_HEADERS,
         )
         if resp.status_code != httpx.codes.OK:
+            log_upstream_error(
+                logger,
+                provider="yahoo-benchmark",
+                target=symbol,
+                status_code=resp.status_code,
+                error=getattr(resp, "text", ""),
+            )
             return {}
         data = resp.json()
         result = data["chart"]["result"][0]
         timestamps = result.get("timestamp") or []
         closes = result.get("indicators", {}).get("quote", [{}])[0].get("close") or []
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        log_upstream_error(logger, provider="yahoo-benchmark", target=symbol, error=exc)
         return {}
 
     month_closes: dict[str, float] = {}
