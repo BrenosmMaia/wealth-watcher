@@ -23,6 +23,14 @@ class AuthorizationError(DomainError):
     """Raised when an authenticated user lacks permission for an action."""
 
 
+class VaultIntegrityError(DomainError):
+    """Raised when ciphertext authentication, row binding, or vault manifest MAC fails."""
+
+
+class RateLimitError(DomainError):
+    """Raised when an account or vault operation exceeds its sliding-window rate limit."""
+
+
 class ValidationError(DomainError):
     """Raised when input violates domain validation rules."""
 

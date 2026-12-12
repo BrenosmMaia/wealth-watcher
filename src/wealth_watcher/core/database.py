@@ -38,6 +38,11 @@ users_table = Table(
     Column("password_hash", Text, nullable=True),
     Column("vault_salt", LargeBinary, nullable=False),
     Column("encrypted_dek", LargeBinary, nullable=False),
+    Column("vault_version", Integer, nullable=False, server_default=text("2")),
+    Column("kdf_params", Text, nullable=True),
+    Column("auth_key_hash", Text, nullable=True),
+    Column("key_check", Text, nullable=True),
+    Column("vault_manifest_mac", Text, nullable=True),
     Column("is_admin", Boolean, nullable=False, server_default=text("false")),
     Column(
         "created_at",
@@ -45,6 +50,18 @@ users_table = Table(
         nullable=False,
         server_default=text("CURRENT_TIMESTAMP::text"),
     ),
+)
+
+user_sessions_table = Table(
+    "user_sessions",
+    metadata,
+    Column("token_hash", Text, primary_key=True),
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("auth_time", BigInteger, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+    Column("expires_at", BigInteger, nullable=False),
+    Index("idx_usess_user_id", "user_id"),
+    Index("idx_usess_expires", "expires_at"),
 )
 
 invite_codes_table = Table(
@@ -69,10 +86,12 @@ user_transactions_table = Table(
     metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),
     Column("user_id", BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("row_uuid", Text, nullable=True),
     Column("payload_enc", LargeBinary, nullable=False),
     Column("fingerprint_mac", Text, nullable=True),
     Index("idx_utx_user_id", "user_id"),
     Index("idx_utx_user_fp", "user_id", "fingerprint_mac"),
+    Index("idx_utx_user_uuid", "user_id", "row_uuid", unique=True),
 )
 
 user_price_overrides_table = Table(

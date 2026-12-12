@@ -1,4 +1,4 @@
-"""HTTP controller for authentication, Guest Mode, Google OAuth, and admin invite codes."""
+"""HTTP controller for authentication, Guest Mode, Google OAuth, vault unlock, and invites."""
 
 from __future__ import annotations
 
@@ -23,11 +23,13 @@ from wealth_watcher.models.domain import (
 )
 from wealth_watcher.models.schemas import (
     GoogleCompletePayload,
-    GoogleResetVaultPayload,
-    GoogleUnlockPayload,
     InviteCreatePayload,
     LoginPayload,
+    PreloginPayload,
     RegisterPayload,
+    VaultResetPayload,
+    VaultUnlockPayload,
+    VaultUpgradePayload,
 )
 from wealth_watcher.services import AuthService
 
@@ -48,12 +50,18 @@ def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None
 
 
 def _clear_cookie(response: Response, name: str) -> None:
-    response.delete_cookie(key=name, path="/", httponly=True, samesite="lax")
+    response.delete_cookie(
+        key=name,
+        path="/",
+        httponly=True,
+        secure=is_cookie_secure(),
+        samesite="lax",
+    )
 
 
 @router.get("/me")
 def auth_me(request: Request) -> dict[str, Any]:
-    """Return current session status and any pending Google vault step.
+    """Return current session status, vault unlock status, and any pending Google setup step.
 
     Args:
         request: Incoming HTTP request.
@@ -80,22 +88,46 @@ def login_guest(response: Response) -> dict[str, Any]:
     return data
 
 
-@router.post("/register")
-def register_email(payload: RegisterPayload, response: Response) -> dict[str, Any]:
-    """Create a new email/password account with a Zero-Knowledge encrypted vault.
+@router.post("/prelogin")
+def prelogin(payload: PreloginPayload) -> dict[str, Any]:
+    """Return KDF salt and parameters so the browser can derive keys before login.
 
     Args:
-        payload: Registration body with email, password, name, and invite code.
+        payload: Request body with email address.
+
+    Returns:
+        Dictionary with ``vault_version``, ``kdf_salt``, and ``kdf_params``.
+
+    Raises:
+        HTTPException: 400 if email format is invalid.
+    """
+    try:
+        return _auth_service.prelogin(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/register")
+def register_email(
+    payload: RegisterPayload,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Create a new email account with client-derived v2 Zero-Knowledge vault keys.
+
+    Args:
+        payload: Registration body with email, name, invite code, and ``VaultMaterial``.
+        request: Incoming HTTP request containing the ``X-Vault-Key`` header.
         response: FastAPI response object for setting the session cookie.
 
     Returns:
         Authenticated session status dictionary.
 
     Raises:
-        HTTPException: 400 on validation or invite code errors.
+        HTTPException: 400 on validation, crypto material, or invite code errors.
     """
     try:
-        data, cookie_val = _auth_service.register_email(payload)
+        data, cookie_val = _auth_service.register_email(payload, request.headers.get("x-vault-key"))
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _set_cookie(response, SESSION_COOKIE_NAME, cookie_val, SESSION_TTL_SECONDS)
@@ -104,14 +136,14 @@ def register_email(payload: RegisterPayload, response: Response) -> dict[str, An
 
 @router.post("/login")
 def login_email(payload: LoginPayload, response: Response) -> dict[str, Any]:
-    """Authenticate an email/password account and unlock its encrypted vault.
+    """Authenticate an email account and return its wrapped DEK (or v1 upgrade DEK).
 
     Args:
-        payload: Login credentials.
+        payload: Login credentials (``auth_key`` or ``legacy_password``).
         response: FastAPI response object for setting the session cookie.
 
     Returns:
-        Authenticated session status dictionary.
+        Authenticated session dictionary plus wrapped DEK.
 
     Raises:
         HTTPException: 400 on malformed email, 401 on invalid credentials.
@@ -126,9 +158,91 @@ def login_email(payload: LoginPayload, response: Response) -> dict[str, Any]:
     return data
 
 
+@router.get("/vault/params")
+def vault_params() -> dict[str, Any]:
+    """Return KDF salt and parameters for unlocking the active session's vault.
+
+    Returns:
+        Dictionary with ``vault_version``, ``kdf_salt``, and ``kdf_params``.
+
+    Raises:
+        HTTPException: 401 if no real authenticated session is active.
+    """
+    try:
+        return _auth_service.get_vault_params()
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
+@router.post("/vault/unlock")
+def vault_unlock(payload: VaultUnlockPayload) -> dict[str, Any]:
+    """Verify the user's unlock proof and return the wrapped DEK for local unwrapping.
+
+    Args:
+        payload: Client-derived ``auth_key`` (v2) or ``legacy_secret`` (v1).
+
+    Returns:
+        ``{"encrypted_dek": ...}`` or ``{"legacy_dek": ..., "upgrade_required": True}``.
+
+    Raises:
+        HTTPException: 401 if unauthenticated or proof is incorrect.
+    """
+    try:
+        return _auth_service.unlock_vault(payload)
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
+@router.post("/vault/upgrade")
+def vault_upgrade(payload: VaultUpgradePayload, request: Request) -> dict[str, Any]:
+    """Upgrade an authenticated user's legacy v1 vault atomically to v2.
+
+    Args:
+        payload: Client-derived v2 ``VaultMaterial``.
+        request: Incoming HTTP request carrying the existing DEK in ``X-Vault-Key``.
+
+    Returns:
+        Updated session dictionary with ``vault_unlocked: True`` and ``vault_version: 2``.
+
+    Raises:
+        HTTPException: 400 on validation/state error, 401 on auth/key mismatch.
+    """
+    try:
+        return _auth_service.upgrade_vault(payload, request.headers.get("x-vault-key"))
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/vault/reset")
+def vault_reset(payload: VaultResetPayload, request: Request) -> dict[str, Any]:
+    """Wipe a Google user's encrypted vault and re-initialize with fresh v2 credentials.
+
+    Args:
+        payload: Confirmation string ``APAGAR`` and new ``VaultMaterial``.
+        request: Incoming HTTP request carrying the new DEK in ``X-Vault-Key``.
+
+    Returns:
+        Updated session dictionary with ``vault_unlocked: True``.
+
+    Raises:
+        HTTPException: 401 if unauthenticated or Google auth expired, 403 if not Google,
+            400 on confirmation or material errors.
+    """
+    try:
+        return _auth_service.reset_vault(payload, request.headers.get("x-vault-key"))
+    except AuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/logout")
 def logout(response: Response) -> dict[str, str]:
-    """Clear auth cookies and clean up any ephemeral guest sandbox.
+    """Revoke server-side session, clear auth cookies, and clean up guest sandbox.
 
     Args:
         response: FastAPI response object for clearing cookies.
@@ -168,7 +282,7 @@ async def google_callback(
     code: Annotated[str, Query(min_length=1)],
     state: Annotated[str, Query(min_length=1)],
 ) -> RedirectResponse:
-    """Handle Google OAuth callback and redirect to vault PIN setup or unlock.
+    """Handle Google OAuth callback and redirect to vault PIN setup or session unlock.
 
     Args:
         request: Incoming HTTP request with OAuth state cookie.
@@ -182,7 +296,7 @@ async def google_callback(
         HTTPException: 401 if Google OAuth verification fails.
     """
     try:
-        redirect_path, sealed_pending = await _auth_service.handle_google_callback(
+        redirect_path, session_cookie, pending_cookie = await _auth_service.handle_google_callback(
             code=code,
             state=state,
             sealed_state_cookie=request.cookies.get(GOOGLE_STATE_COOKIE_NAME),
@@ -191,7 +305,11 @@ async def google_callback(
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     resp = RedirectResponse(url=redirect_path, status_code=302)
     _clear_cookie(resp, GOOGLE_STATE_COOKIE_NAME)
-    _set_cookie(resp, PENDING_GOOGLE_COOKIE_NAME, sealed_pending, PENDING_AUTH_TTL_SECONDS)
+    if session_cookie is not None:
+        _clear_cookie(resp, PENDING_GOOGLE_COOKIE_NAME)
+        _set_cookie(resp, SESSION_COOKIE_NAME, session_cookie, SESSION_TTL_SECONDS)
+    elif pending_cookie is not None:
+        _set_cookie(resp, PENDING_GOOGLE_COOKIE_NAME, pending_cookie, PENDING_AUTH_TTL_SECONDS)
     return resp
 
 
@@ -201,11 +319,11 @@ def google_complete(
     request: Request,
     response: Response,
 ) -> dict[str, Any]:
-    """Complete first-time Google registration with invite code and vault PIN.
+    """Complete first-time Google registration with invite code and v2 vault material.
 
     Args:
-        payload: Vault PIN and invite code.
-        request: Incoming HTTP request carrying pending Google cookie.
+        payload: Invite code and client-derived ``VaultMaterial``.
+        request: Incoming HTTP request carrying pending Google cookie and ``X-Vault-Key``.
         response: FastAPI response object for setting session cookie.
 
     Returns:
@@ -218,73 +336,12 @@ def google_complete(
         data, cookie_val = _auth_service.complete_google_setup(
             payload,
             request.cookies.get(PENDING_GOOGLE_COOKIE_NAME),
+            request.headers.get("x-vault-key"),
         )
     except AuthenticationError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _clear_cookie(response, PENDING_GOOGLE_COOKIE_NAME)
-    _set_cookie(response, SESSION_COOKIE_NAME, cookie_val, SESSION_TTL_SECONDS)
-    return data
-
-
-@router.post("/google/unlock")
-def google_unlock(
-    payload: GoogleUnlockPayload,
-    request: Request,
-    response: Response,
-) -> dict[str, Any]:
-    """Unlock a returning Google account's encrypted vault with their PIN.
-
-    Args:
-        payload: User's vault PIN.
-        request: Incoming HTTP request carrying pending Google cookie.
-        response: FastAPI response object for setting session cookie.
-
-    Returns:
-        Authenticated session status dictionary.
-
-    Raises:
-        HTTPException: 401 if pending cookie expired or PIN is incorrect.
-    """
-    try:
-        data, cookie_val = _auth_service.unlock_google_vault(
-            payload,
-            request.cookies.get(PENDING_GOOGLE_COOKIE_NAME),
-        )
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    _clear_cookie(response, PENDING_GOOGLE_COOKIE_NAME)
-    _set_cookie(response, SESSION_COOKIE_NAME, cookie_val, SESSION_TTL_SECONDS)
-    return data
-
-
-@router.post("/google/reset-vault")
-def google_reset_vault(
-    payload: GoogleResetVaultPayload,
-    request: Request,
-    response: Response,
-) -> dict[str, Any]:
-    """Wipe a verified Google user's encrypted vault and re-initialize with a new PIN.
-
-    Args:
-        payload: New vault PIN.
-        request: Incoming HTTP request carrying pending Google cookie.
-        response: FastAPI response object for setting session cookie.
-
-    Returns:
-        Authenticated session status dictionary.
-
-    Raises:
-        HTTPException: 401 if pending Google cookie expired.
-    """
-    try:
-        data, cookie_val = _auth_service.reset_google_vault(
-            payload,
-            request.cookies.get(PENDING_GOOGLE_COOKIE_NAME),
-        )
-    except AuthenticationError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
     _clear_cookie(response, PENDING_GOOGLE_COOKIE_NAME)
     _set_cookie(response, SESSION_COOKIE_NAME, cookie_val, SESSION_TTL_SECONDS)
     return data

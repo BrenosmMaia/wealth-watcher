@@ -13,6 +13,8 @@ from wealth_watcher.core.config import (
     get_session_secret,
     is_cookie_secure,
     is_docs_enabled,
+    is_production_mode,
+    is_trusted_proxy,
     normalize_database_url,
 )
 from wealth_watcher.core.database import dispose_engine, init_db
@@ -48,7 +50,7 @@ def test_config_database_url_and_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WEALTH_WATCHER_SESSION_SECRET", raising=False)
     monkeypatch.delenv("SESSION_SECRET", raising=False)
     assert len(get_session_secret()) == 32
-    monkeypatch.setenv("SESSION_SECRET", "my-prod-secret")
+    monkeypatch.setenv("SESSION_SECRET", "my-production-session-secret-with-32-plus-bytes")
     assert len(get_session_secret()) == 32
 
     monkeypatch.delenv("WEALTH_WATCHER_ADMIN_EMAIL", raising=False)
@@ -85,6 +87,27 @@ def test_config_database_url_and_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     assert is_docs_enabled() is False
     monkeypatch.setenv("WEALTH_WATCHER_ENABLE_DOCS", "true")
     assert is_docs_enabled() is True
+
+
+def test_production_mode_session_secret_and_proxy_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify minimum SESSION_SECRET enforcement, production mode, and proxy flags."""
+    monkeypatch.setenv("SESSION_SECRET", "too-short")
+    with pytest.raises(ValueError, match="32 caracteres"):
+        get_session_secret()
+    monkeypatch.delenv("SESSION_SECRET", raising=False)
+
+    monkeypatch.delenv("WEALTH_WATCHER_COOKIE_SECURE", raising=False)
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("WEALTH_WATCHER_ENV", raising=False)
+    monkeypatch.delenv("WEALTH_WATCHER_TRUST_PROXY", raising=False)
+    assert is_production_mode() is False
+    assert is_trusted_proxy() is False
+    monkeypatch.setenv("WEALTH_WATCHER_ENV", "production")
+    assert is_production_mode() is True
+    monkeypatch.setenv("WEALTH_WATCHER_TRUST_PROXY", "true")
+    assert is_trusted_proxy() is True
 
 
 def test_init_db_is_idempotent(isolated_db: str) -> None:

@@ -5,10 +5,20 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
+from .crypto import VaultKeys, derive_vault_keys
+
+
+class VaultLockedError(PermissionError):
+    """Raised when vault data is accessed without a verified per-request vault key."""
+
 
 @dataclass(frozen=True, slots=True)
 class UserSession:
-    """Authenticated request session (either a real encrypted user or an ephemeral guest)."""
+    """Authenticated request session (either a real encrypted user or an ephemeral guest).
+
+    ``dek`` is only ever populated from the per-request ``X-Vault-Key`` header after it has been
+    verified against the user's stored ``key_check``; it is never persisted server-side.
+    """
 
     user_id: int | None
     email: str
@@ -18,9 +28,57 @@ class UserSession:
     guest_id: str | None
     is_admin: bool
     dek: bytes | None
+    vault_version: int = 2
+    session_hash: str | None = None
+    auth_time: int = 0
 
 
 _current_session: ContextVar[UserSession | None] = ContextVar("ww_current_session", default=None)
+_verified_manifest_users: ContextVar[set[int] | None] = ContextVar(
+    "ww_verified_manifest_users", default=None
+)
+
+
+def begin_manifest_verification_scope() -> Token[set[int] | None]:
+    """Start a per-request cache tracking users whose vault manifest was already verified.
+
+    Returns:
+        Reset token for ``end_manifest_verification_scope``.
+    """
+    return _verified_manifest_users.set(set())
+
+
+def end_manifest_verification_scope(token: Token[set[int] | None]) -> None:
+    """Clear the per-request manifest verification cache after a request completes.
+
+    Args:
+        token: Token returned by ``begin_manifest_verification_scope``.
+    """
+    _verified_manifest_users.reset(token)
+
+
+def is_manifest_verified(user_id: int) -> bool:
+    """Return whether ``user_id`` already passed vault manifest verification in this request.
+
+    Args:
+        user_id: Owning user primary key.
+
+    Returns:
+        ``True`` if verified in the active request scope, ``False`` otherwise.
+    """
+    verified = _verified_manifest_users.get()
+    return verified is not None and user_id in verified
+
+
+def mark_manifest_verified(user_id: int) -> None:
+    """Record that ``user_id`` passed vault manifest verification in the active request scope.
+
+    Args:
+        user_id: Owning user primary key.
+    """
+    verified = _verified_manifest_users.get()
+    if verified is not None:
+        verified.add(user_id)
 
 
 def set_current_session(session: UserSession | None) -> Token[UserSession | None]:
@@ -68,21 +126,21 @@ def require_session() -> UserSession:
     return session
 
 
-def require_vault_ctx(session: UserSession) -> tuple[int, bytes, bytes]:
-    """Extract ``(user_id, dek, aad)`` from a real authenticated user session.
+def require_vault_ctx(session: UserSession) -> tuple[int, VaultKeys]:
+    """Extract ``(user_id, vault_keys)`` from an unlocked, real user session.
 
     Args:
         session: Active non-guest ``UserSession``.
 
     Returns:
-        Tuple ``(user_id, dek, aad)``.
+        Tuple ``(user_id, VaultKeys)`` with request-scoped subkeys.
 
     Raises:
-        PermissionError: If vault key material is missing.
+        VaultLockedError: If the vault key is missing or the vault is still legacy v1.
     """
-    if session.user_id is None or session.dek is None:
-        raise PermissionError("Cofre criptografado bloqueado")
-    return session.user_id, session.dek, f"user:{session.user_id}".encode()
+    if session.user_id is None or session.dek is None or session.vault_version < 2:  # noqa: PLR2004
+        raise VaultLockedError("Cofre criptografado bloqueado; desbloqueie com sua senha ou PIN")
+    return session.user_id, derive_vault_keys(session.dek)
 
 
 def require_guest_id(session: UserSession) -> str:
