@@ -46,6 +46,7 @@ class SessionRepository:
         auth_time: int | None = None,
         now: int | None = None,
         user_agent: str = "",
+        wrap_secret: str | None = None,
     ) -> dict[str, Any]:
         """Persist a new server-side session record, prune expired rows, and record login metadata.
 
@@ -56,6 +57,7 @@ class SessionRepository:
             auth_time: Unix timestamp of interactive login/OAuth verification.
             now: Optional epoch timestamp override for deterministic tests.
             user_agent: Optional client ``User-Agent`` header value.
+            wrap_secret: Optional random base64 secret for client-side Split-Key persistence.
 
         Returns:
             Inserted session record dictionary.
@@ -77,6 +79,7 @@ class SessionRepository:
                         created_at=ts,
                         expires_at=ts + ttl_seconds,
                         user_agent=_sanitize_user_agent(user_agent),
+                        wrap_secret=wrap_secret,
                     )
                     .returning(s)
                 )

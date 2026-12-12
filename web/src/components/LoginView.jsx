@@ -17,9 +17,25 @@ import {
   unlockActiveVault,
 } from '../vaultAuth';
 
+function RememberDeviceCheckbox({ id, checked, onChange, disabled }) {
+  return (
+    <div className="remember-device-check">
+      <input
+        id={id}
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <label htmlFor={id}>Manter-se conectado neste dispositivo</label>
+    </div>
+  );
+}
+
 function GoogleSetupForm({ pendingGoogle, onAuthenticated }) {
   const [inviteCode, setInviteCode] = useState('');
   const [pin, setPin] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(true);
   const [stageMsg, setStageMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -29,7 +45,7 @@ function GoogleSetupForm({ pendingGoogle, onAuthenticated }) {
     setError('');
     setBusy(true);
     try {
-      const session = await googleSetup({ pin, inviteCode }, setStageMsg);
+      const session = await googleSetup({ pin, inviteCode, rememberDevice }, setStageMsg);
       window.history.replaceState({}, '', '/');
       onAuthenticated(session);
     } catch (err) {
@@ -89,6 +105,13 @@ function GoogleSetupForm({ pendingGoogle, onAuthenticated }) {
         />
       </div>
 
+      <RememberDeviceCheckbox
+        id="google-setup-remember"
+        checked={rememberDevice}
+        onChange={setRememberDevice}
+        disabled={busy}
+      />
+
       <div className="zk-notice">
         <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }} />
         <span>
@@ -115,6 +138,7 @@ function GoogleSetupForm({ pendingGoogle, onAuthenticated }) {
 function UnlockVaultForm({ lockedSession, onAuthenticated, onLogout }) {
   const isGoogle = lockedSession.auth_provider === 'google';
   const [secret, setSecret] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(true);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [stageMsg, setStageMsg] = useState('');
@@ -138,8 +162,11 @@ function UnlockVaultForm({ lockedSession, onAuthenticated, onLogout }) {
     setBusy(true);
     try {
       const session = confirmReset
-        ? await resetGoogleVault({ newPin: secret, confirm: resetConfirmText }, setStageMsg)
-        : await unlockActiveVault(secret, setStageMsg);
+        ? await resetGoogleVault(
+            { newPin: secret, confirm: resetConfirmText, rememberDevice },
+            setStageMsg
+          )
+        : await unlockActiveVault(secret, setStageMsg, { rememberDevice });
       window.history.replaceState({}, '', '/');
       onAuthenticated(session);
     } catch (err) {
@@ -197,12 +224,19 @@ function UnlockVaultForm({ lockedSession, onAuthenticated, onLogout }) {
         </div>
       )}
 
+      <RememberDeviceCheckbox
+        id="unlock-vault-remember"
+        checked={rememberDevice}
+        onChange={setRememberDevice}
+        disabled={busy}
+      />
+
       <div className="zk-notice">
         <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }} />
         <span>
           {confirmReset
             ? 'Atenção: resetar o cofre apaga permanentemente todos os lançamentos anteriores desta conta. Disponível apenas nos primeiros 15 minutos após entrar com o Google.'
-            : 'Sua chave secreta é derivada no navegador e nunca é gravada em cookies, disco ou banco de dados. Enquanto houver uma aba aberta, novas abas compartilham o desbloqueio automaticamente.'}
+            : 'Com "Manter-se conectado" ativado, o cofre reabre automaticamente neste navegador via chave não-extraível vinculada à sua sessão — e é apagada ao sair. Desmarque em dispositivos compartilhados.'}
         </span>
       </div>
 
@@ -251,6 +285,7 @@ function EmailAuthSection({ initialMode, googleEnabled, onAuthenticated }) {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(true);
   const [stageMsg, setStageMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -275,8 +310,11 @@ function EmailAuthSection({ initialMode, googleEnabled, onAuthenticated }) {
     try {
       const session =
         mode === 'register'
-          ? await registerWithPassword({ email, password, name, inviteCode }, setStageMsg)
-          : await loginWithPassword({ email, password }, setStageMsg);
+          ? await registerWithPassword(
+              { email, password, name, inviteCode, rememberDevice },
+              setStageMsg
+            )
+          : await loginWithPassword({ email, password, rememberDevice }, setStageMsg);
       onAuthenticated(session);
     } catch (err) {
       setError(err.message);
@@ -389,6 +427,13 @@ function EmailAuthSection({ initialMode, googleEnabled, onAuthenticated }) {
             </div>
           </>
         )}
+
+        <RememberDeviceCheckbox
+          id="auth-remember-device"
+          checked={rememberDevice}
+          onChange={setRememberDevice}
+          disabled={busy}
+        />
 
         {error && (
           <div className="login-error">

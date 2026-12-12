@@ -1287,3 +1287,79 @@ def test_access_metadata_login_count_last_seen_and_user_agent(isolated_db: str) 
     u2 = UserRepository().get_by_id(uid)
     assert u2 is not None
     assert int(u2["login_count"]) == 2
+
+
+def test_session_wrap_secret_lifecycle(
+    isolated_db: str,
+    monkeypatch: pytest.MonkeyPatch,
+    inline_threadpool: None,
+) -> None:
+    """Verify Split-Key wrap_secret issuance, retrieval, 404 when absent, and logout revocation."""
+    _ = isolated_db, inline_threadpool
+    monkeypatch.setenv("WEALTH_WATCHER_ADMIN_EMAIL", "splitkey@example.com")
+    app = main_module.create_app()
+    client = AsgiClient(app, auto_cookie=False)
+
+    # Unauthenticated request is rejected with 401.
+    assert client.request("GET", "/api/auth/vault/wrap-secret").status_code == 401
+
+    # Registration issues a 32-byte base64 wrap_secret tied to the session.
+    mat, dek, _ = derive_client_vault_material("split-key-secret")
+    reg = client.request(
+        "POST",
+        "/api/auth/register",
+        json_body={"email": "splitkey@example.com", "name": "Split", **mat},
+        headers={"x-vault-key": b64encode(dek)},
+    )
+    assert reg.status_code == 200
+    reg_secret = reg.json()["wrap_secret"]
+    assert len(b64decode_exact(reg_secret, 32)) == 32
+
+    # Active session can retrieve wrap_secret without X-Vault-Key.
+    fetched = client.request("GET", "/api/auth/vault/wrap-secret")
+    assert fetched.status_code == 200
+    assert fetched.json() == {"wrap_secret": reg_secret}
+
+    # Unlock endpoint also returns the active session's wrap_secret.
+    vp = client.request("GET", "/api/auth/vault/params").json()
+    unlock = client.request(
+        "POST",
+        "/api/auth/vault/unlock",
+        json_body={
+            "auth_key": _derive_client_auth_key(
+                "split-key-secret", vp["kdf_salt"], vp["kdf_params"]
+            )
+        },
+    )
+    assert unlock.status_code == 200
+    assert unlock.json()["wrap_secret"] == reg_secret
+
+    # Legacy session row with NULL wrap_secret returns 404.
+    with get_conn() as conn:
+        conn.execute(update(user_sessions_table).values(wrap_secret=None))
+    assert client.request("GET", "/api/auth/vault/wrap-secret").status_code == 404
+
+    # Logout revokes the session; subsequent login issues a fresh wrap_secret.
+    assert client.request("POST", "/api/auth/logout").status_code == 200
+    assert client.request("GET", "/api/auth/vault/wrap-secret").status_code == 401
+
+    pre = client.request(
+        "POST", "/api/auth/prelogin", json_body={"email": "splitkey@example.com"}
+    ).json()
+    login = client.request(
+        "POST",
+        "/api/auth/login",
+        json_body={
+            "email": "splitkey@example.com",
+            "auth_key": _derive_client_auth_key(
+                "split-key-secret", pre["kdf_salt"], pre["kdf_params"]
+            ),
+        },
+    )
+    assert login.status_code == 200
+    login_secret = login.json()["wrap_secret"]
+    assert len(b64decode_exact(login_secret, 32)) == 32
+    assert login_secret != reg_secret
+    assert client.request("GET", "/api/auth/vault/wrap-secret").json() == {
+        "wrap_secret": login_secret
+    }

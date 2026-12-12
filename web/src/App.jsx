@@ -14,7 +14,17 @@ import SimulatorView from './components/SimulatorView';
 import TransactionModal from './components/TransactionModal';
 import TransactionsView from './components/TransactionsView';
 import { formatDateBR } from './utils/format';
-import { clearVaultKey, requestVaultKeyFromTabs, startVaultTabSync } from './vaultCrypto';
+import {
+  clearVaultKey,
+  requestVaultKeyFromTabs,
+  setVaultKey,
+  startVaultTabSync,
+} from './vaultCrypto';
+import {
+  clearPersistedVaultKey,
+  hasPersistedVaultKey,
+  restorePersistedVaultKey,
+} from './vaultDeviceStore';
 
 const AUTO_SYNC_STALE_MS = 30 * 60 * 1000;
 
@@ -193,6 +203,7 @@ export default function App() {
         setAuthState((prev) => (prev ? { ...prev, vault_unlocked: false } : prev));
       } else if (err.status === 401) {
         clearVaultKey();
+        clearPersistedVaultKey();
         setAuthState((prev) => ({
           authenticated: false,
           is_guest: false,
@@ -213,7 +224,28 @@ export default function App() {
   const checkAuth = useCallback(async () => {
     try {
       await requestVaultKeyFromTabs();
-      const status = await api.getAuthMe();
+      let status = await api.getAuthMe();
+      if (
+        status.authenticated &&
+        !status.is_guest &&
+        !status.vault_unlocked &&
+        (await hasPersistedVaultKey(status.user_id))
+      ) {
+        try {
+          const { wrap_secret: wrapSecret } = await api.getVaultWrapSecret();
+          const restoredDek = await restorePersistedVaultKey(status.user_id, wrapSecret);
+          if (restoredDek) {
+            setVaultKey(restoredDek);
+            status = await api.getAuthMe();
+            if (!status.vault_unlocked) {
+              clearVaultKey();
+              await clearPersistedVaultKey();
+            }
+          }
+        } catch {
+          await clearPersistedVaultKey();
+        }
+      }
       setAuthState(status);
       if (status.authenticated && (status.is_guest || status.vault_unlocked)) {
         setLoading(true);
@@ -237,6 +269,7 @@ export default function App() {
         checkAuth();
       },
       onRemoteLogout: () => {
+        clearPersistedVaultKey();
         autoSyncedRef.current = false;
         clearPerformanceCache();
         setDashboard(null);

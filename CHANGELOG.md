@@ -5,6 +5,12 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-12
+
+### Added
+
+- **Split-Key Persistent Browser Unlock (`web/src/vaultDeviceStore.js`, `GET /api/auth/vault/wrap-secret`, Alembic `0006_session_wrap_secret`)**: Added a *"Manter-se conectado neste dispositivo"* option (enabled by default) across login, signup, vault unlock, and Google setup forms so closing and reopening browser tabs keeps the encrypted vault unlocked without re-entering the password. The DEK is double-wrapped in IndexedDB with a non-extractable WebCrypto `CryptoKey` (`extractable: false`) plus a per-session random `wrap_secret` stored in `user_sessions` — preserving Zero-Knowledge at Rest on the server while guaranteeing immediate revocation on logout or session expiry.
+
 ## [1.0.1] - 2026-12-12
 
 ### Removed

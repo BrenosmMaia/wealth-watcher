@@ -63,6 +63,7 @@ user_sessions_table = Table(
     Column("created_at", BigInteger, nullable=False),
     Column("expires_at", BigInteger, nullable=False),
     Column("user_agent", Text, nullable=False, server_default=text("''")),
+    Column("wrap_secret", Text, nullable=True),
     Index("idx_usess_user_id", "user_id"),
     Index("idx_usess_expires", "expires_at"),
 )

@@ -229,6 +229,7 @@ def resolve_request_session(
             vault_version=vault_ver,
             session_hash=token_hash,
             auth_time=int(sess_row["auth_time"]),
+            wrap_secret=(str(sess_row["wrap_secret"]) if sess_row.get("wrap_secret") else None),
         ),
         False,
     )
@@ -270,6 +271,7 @@ class AuthService:
         user_agent: str = "",
     ) -> tuple[UserSession, str]:
         token, token_hash = generate_session_token()
+        wrap_secret = b64encode(secrets.token_bytes(DEK_BYTES))
         ts = int(time.time()) if auth_time is None else auth_time
         self._session_repo.create(
             user_id=int(user["id"]),
@@ -277,6 +279,7 @@ class AuthService:
             ttl_seconds=SESSION_TTL_SECONDS,
             auth_time=ts,
             user_agent=user_agent,
+            wrap_secret=wrap_secret,
         )
         email = str(user["email"])
         is_admin = bool(user.get("is_admin")) or _is_admin_email(email)
@@ -292,6 +295,7 @@ class AuthService:
             vault_version=int(user["vault_version"]),
             session_hash=token_hash,
             auth_time=ts,
+            wrap_secret=wrap_secret,
         )
         return session, f"{USER_COOKIE_PREFIX}{token}"
 
@@ -431,7 +435,7 @@ class AuthService:
             is_admin=is_admin,
         )
         session, cookie_val = self._create_user_session(user, dek=dek, user_agent=user_agent)
-        return _session_dict(session), cookie_val
+        return {**_session_dict(session), "wrap_secret": session.wrap_secret}, cookie_val
 
     def login_email(
         self,
@@ -473,6 +477,7 @@ class AuthService:
         return {
             **_session_dict(session),
             "encrypted_dek": b64encode(bytes(user["encrypted_dek"])),
+            "wrap_secret": session.wrap_secret,
         }, cookie_val
 
     def get_vault_params(self) -> dict[str, Any]:
@@ -513,7 +518,24 @@ class AuthService:
             raise AuthenticationError("Senha ou PIN incorreto") from exc
         if not verify_auth_key(auth_key, user.get("auth_key_hash")):
             raise AuthenticationError("Senha ou PIN incorreto")
-        return {"encrypted_dek": b64encode(bytes(user["encrypted_dek"]))}
+        return {
+            "encrypted_dek": b64encode(bytes(user["encrypted_dek"])),
+            "wrap_secret": session.wrap_secret,
+        }
+
+    def get_vault_wrap_secret(self) -> dict[str, str]:
+        """Return the active session's random wrap secret for Split-Key device unlock.
+
+        Returns:
+            Dictionary ``{"wrap_secret": <base64>}``.
+
+        Raises:
+            ResourceNotFoundError: If the active session has no wrap secret persisted.
+        """
+        session, _user = self._require_user_session()
+        if not session.wrap_secret:
+            raise ResourceNotFoundError("Segredo de desbloqueio indisponível para esta sessão")
+        return {"wrap_secret": session.wrap_secret}
 
     def reset_vault(self, payload: VaultResetPayload, vault_key_b64: str | None) -> dict[str, Any]:
         """Wipe encrypted portfolio data for a recently Google-authenticated user and init v2.
@@ -565,8 +587,9 @@ class AuthService:
             vault_version=int(updated_user["vault_version"]),
             session_hash=session.session_hash,
             auth_time=session.auth_time,
+            wrap_secret=session.wrap_secret,
         )
-        return _session_dict(reset_session)
+        return {**_session_dict(reset_session), "wrap_secret": session.wrap_secret}
 
     def logout_current(self) -> None:
         """Revoke the active server-side session or delete the active guest sandbox."""
@@ -750,7 +773,7 @@ class AuthService:
             is_admin=is_admin,
         )
         session, cookie_val = self._create_user_session(user, dek=dek, user_agent=user_agent)
-        return _session_dict(session), cookie_val
+        return {**_session_dict(session), "wrap_secret": session.wrap_secret}, cookie_val
 
     def _require_admin(self) -> UserSession:
         session = get_current_session()
