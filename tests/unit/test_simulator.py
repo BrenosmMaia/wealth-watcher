@@ -482,6 +482,8 @@ def test_simulator_service_lookup_and_simulate(monkeypatch: pytest.MonkeyPatch) 
                 await service.simulate(bad_kind, http_client=client)
 
         # USD stock when FX fails
+        clear_simulator_cache()
+
         def no_fx_handler(request: httpx.Request) -> httpx.Response:
             if "AAPL" in str(request.url):
                 return httpx.Response(
@@ -820,12 +822,15 @@ def test_simulator_cache_and_dca_cashflows() -> None:
     async def _run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             r1 = await _fetch_yahoo_history(client, "PETR4.SA", date(2025, 1, 2), date(2025, 2, 3))
+            # Exact hit and narrower superset-range hit both avoid extra HTTP calls
             r2 = await _fetch_yahoo_history(client, "PETR4.SA", date(2025, 1, 2), date(2025, 2, 3))
+            r3 = await _fetch_yahoo_history(client, "PETR4.SA", date(2025, 1, 15), date(2025, 2, 3))
             assert r1 == r2
+            assert r3 is not None
             assert calls["yahoo"] == 1
 
             b1 = await _fetch_bcb_series(client, 12, date(2025, 1, 2), date(2025, 1, 10))
-            b2 = await _fetch_bcb_series(client, 12, date(2025, 1, 2), date(2025, 1, 10))
+            b2 = await _fetch_bcb_series(client, 12, date(2025, 1, 2), date(2025, 1, 5))
             assert b1 == b2
             assert calls["bcb"] == 1
 

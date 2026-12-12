@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
+from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, TTLCache
 from wealth_watcher.core.config import INSTITUTION_MAP
 from wealth_watcher.models.domain import ValidationError
 
@@ -24,7 +25,9 @@ MAX_VALID_YEAR = 2100
 MAX_REPORTED_ERRORS = 25
 HTTP_OK = 200
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) WealthWatcher/1.0"}
-_TICKER_CLASS_CACHE: dict[str, tuple[str, str]] = {}
+_TICKER_CLASS_CACHE: TTLCache[str, tuple[str, str]] = TTLCache(
+    ttl_seconds=HISTORY_CACHE_TTL_SECONDS, max_size=512
+)
 
 FRACTIONAL_TICKER_RE = re.compile(r"^([A-Z]{4}\d{1,2})F$")
 TICKER_PREFIX_RE = re.compile(r"^([A-Z]{4}\d{1,2})\b")
@@ -212,7 +215,7 @@ def _classify_b3_ticker_online(
         else:
             return None
         pair = (resolved, official_name)
-        _TICKER_CLASS_CACHE[ticker] = pair
+        _TICKER_CLASS_CACHE.set(ticker, pair)
         return pair
 
     if http_client is not None:

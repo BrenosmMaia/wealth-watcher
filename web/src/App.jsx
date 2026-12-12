@@ -15,7 +15,7 @@ import TransactionModal from './components/TransactionModal';
 import TransactionsView from './components/TransactionsView';
 import { formatDateBR } from './utils/format';
 
-const AUTO_SYNC_STALE_MS = 15 * 60 * 1000;
+const AUTO_SYNC_STALE_MS = 30 * 60 * 1000;
 
 function isQuoteSyncStale(lastSyncIso) {
   if (!lastSyncIso) return true;

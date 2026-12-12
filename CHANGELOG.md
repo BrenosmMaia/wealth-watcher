@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Simulator Performance & Caching**: Added a 10-minute in-memory TTL cache for Yahoo Finance and BCB SGS historical series plus concurrent fetching (`asyncio.gather`) to avoid redundant HTTP calls when toggling benchmarks or re-running simulations.
+- **Unified Bounded In-Memory Cache (`core/cache.py`)**: Replaced ad-hoc cache dicts with thread-safe, LRU-bounded `TTLCache` and superset `DateRangeCache` primitives across the backend — **1 hour TTL** for historical Yahoo/BCB daily series (reusing wider cached date windows on narrower queries), monthly benchmarks (`^BVSP`, `^GSPC`), and B3 `*11` metadata; **30 minutes TTL** for hot live quotes, crypto BRL prices, macro indicators (`USD/BRL`, CDI, IPCA), and asset search autocomplete (with frontend auto-sync aligned to 30 min) + concurrent fetching (`asyncio.gather`) in `SimulatorService`.
 - **Login Screen Copy**: Simplified login subtitle to *"Carteira Inteligente · Privacidade Total"* and clarified encryption notice copy (*"antes de ir para o banco de dados"*).
 
 ### Fixed

@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
+from wealth_watcher.core.cache import HOT_CACHE_TTL_SECONDS, TTLCache
 from wealth_watcher.repositories import PriceRepository, SettingsRepository
 
 from .portfolio_service import PortfolioService, extract_ticker
@@ -40,6 +41,23 @@ B3_TICKER_RE = re.compile(r"^[A-Z]{4}\d{1,2}$")
 GENERIC_TICKER_RE = re.compile(r"^([A-Z]{2,6}(?:\.[A-Z]{1,2}|-[A-Z]{3})?)$")
 SAFE_YAHOO_SYMBOL_RE = re.compile(r"^[A-Z0-9^][A-Z0-9.=^-]{0,29}$")
 
+_yahoo_quote_cache: TTLCache[str, dict[str, Any]] = TTLCache(
+    ttl_seconds=HOT_CACHE_TTL_SECONDS, max_size=512
+)
+_crypto_brl_cache: TTLCache[str, float] = TTLCache(ttl_seconds=HOT_CACHE_TTL_SECONDS, max_size=256)
+_macro_cache: TTLCache[str, float] = TTLCache(ttl_seconds=HOT_CACHE_TTL_SECONDS, max_size=32)
+_search_cache: TTLCache[tuple[str, str], list[dict[str, Any]]] = TTLCache(
+    ttl_seconds=HOT_CACHE_TTL_SECONDS, max_size=256
+)
+
+
+def clear_market_cache() -> None:
+    """Clear all in-memory hot market quote, crypto, macro, and search caches."""
+    _yahoo_quote_cache.clear()
+    _crypto_brl_cache.clear()
+    _macro_cache.clear()
+    _search_cache.clear()
+
 
 def _sanitize_yahoo_symbol(symbol: str) -> str | None:
     """Validate and normalize a market symbol before building an upstream URL."""
@@ -62,6 +80,9 @@ async def _fetch_yahoo_quote(client: httpx.AsyncClient, symbol: str) -> dict[str
     safe_symbol = _sanitize_yahoo_symbol(symbol)
     if safe_symbol is None:
         return None
+    cached = _yahoo_quote_cache.get(safe_symbol)
+    if cached is not None:
+        return dict(cached)
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(safe_symbol, safe='')}"
     try:
         resp = await client.get(
@@ -77,13 +98,15 @@ async def _fetch_yahoo_quote(client: httpx.AsyncClient, symbol: str) -> dict[str
         price = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")
         if not price or not math.isfinite(float(price)) or float(price) <= 0:
             return None
-        return {
+        result = {
             "symbol": str(meta.get("symbol") or safe_symbol),
             "price": float(price),
             "currency": str(meta.get("currency") or "BRL").upper(),
             "name": str(meta.get("shortName") or meta.get("longName") or safe_symbol),
             "exchange": str(meta.get("exchangeName") or ""),
         }
+        _yahoo_quote_cache.set(safe_symbol, result)
+        return dict(result)
     except (httpx.HTTPError, ValueError, KeyError, IndexError):
         logger.debug("Yahoo Finance quote unavailable for %s", safe_symbol)
         return None
@@ -118,18 +141,29 @@ async def _fetch_coingecko_brl(client: httpx.AsyncClient, tickers: list[str]) ->
 
 
 async def _fetch_usd_brl(client: httpx.AsyncClient) -> float | None:
+    cached = _macro_cache.get("usd_brl")
+    if cached is not None:
+        return cached
     try:
         resp = await client.get("https://economia.awesomeapi.com.br/json/last/USD-BRL", timeout=8.0)
         if resp.status_code == HTTP_OK:
             bid = resp.json().get("USDBRL", {}).get("bid")
             if bid and float(bid) > 0:
-                return float(bid)
+                val = float(bid)
+                _macro_cache.set("usd_brl", val)
+                return val
     except (httpx.HTTPError, ValueError, KeyError):
         logger.debug("AwesomeAPI USD-BRL unavailable, falling back to Yahoo Finance")
-    return await _fetch_yahoo_price(client, "USDBRL=X")
+    fallback = await _fetch_yahoo_price(client, "USDBRL=X")
+    if fallback is not None:
+        _macro_cache.set("usd_brl", fallback)
+    return fallback
 
 
 async def _fetch_selic_cdi(client: httpx.AsyncClient) -> float | None:
+    cached = _macro_cache.get("cdi_annual")
+    if cached is not None:
+        return cached
     try:
         resp = await client.get(
             "https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados/ultimos/1?formato=json",
@@ -140,13 +174,18 @@ async def _fetch_selic_cdi(client: httpx.AsyncClient) -> float | None:
             if items and "valor" in items[-1]:
                 selic = float(str(items[-1]["valor"]).replace(",", "."))
                 if MIN_SELIC_RATE < selic < MAX_SELIC_RATE:
-                    return round(max(0.1, selic - 0.10), 2)
+                    val = round(max(0.1, selic - 0.10), 2)
+                    _macro_cache.set("cdi_annual", val)
+                    return val
     except (httpx.HTTPError, ValueError, KeyError, IndexError):
         logger.debug("BCB Selic endpoint unavailable")
     return None
 
 
 async def _fetch_ipca_12m(client: httpx.AsyncClient) -> float | None:
+    cached = _macro_cache.get("ipca_annual")
+    if cached is not None:
+        return cached
     try:
         resp = await client.get(
             "https://api.bcb.gov.br/dados/serie/bcdata.sgs.13522/dados/ultimos/1?formato=json",
@@ -157,7 +196,9 @@ async def _fetch_ipca_12m(client: httpx.AsyncClient) -> float | None:
             if items and "valor" in items[-1]:
                 ipca = float(str(items[-1]["valor"]).replace(",", "."))
                 if MIN_IPCA_RATE < ipca < MAX_IPCA_RATE:
-                    return round(ipca, 2)
+                    val = round(ipca, 2)
+                    _macro_cache.set("ipca_annual", val)
+                    return val
     except (httpx.HTTPError, ValueError, KeyError, IndexError):
         logger.debug("BCB IPCA endpoint unavailable")
     return None
@@ -209,11 +250,13 @@ async def _sync_crypto_quotes(
     updated: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     crypto_positions = [p for p in open_positions if p["asset_type"] == "Criptomoeda"]
-    tickers = [
-        extract_ticker(p["product"], p["asset_type"]) or p["product"].upper()
-        for p in crypto_positions
-    ]
-    cg_prices = await _fetch_coingecko_brl(client, tickers)
+    uncached_tickers: list[str] = []
+    for pos in crypto_positions:
+        raw_t = extract_ticker(pos["product"], pos["asset_type"]) or pos["product"].upper()
+        sanitized = _sanitize_yahoo_symbol(raw_t)
+        if sanitized is not None and _crypto_brl_cache.get(sanitized) is None:
+            uncached_tickers.append(sanitized)
+    cg_prices = await _fetch_coingecko_brl(client, uncached_tickers)
 
     for pos in crypto_positions:
         raw_ticker = extract_ticker(pos["product"], pos["asset_type"]) or pos["product"].upper()
@@ -221,7 +264,13 @@ async def _sync_crypto_quotes(
         if ticker is None:
             failed.append({"product": pos["product"], "reason": "Ticker inválido"})
             continue
-        price = cg_prices.get(ticker) or await _fetch_crypto_fallback_brl(client, ticker, usd_brl)
+        price = _crypto_brl_cache.get(ticker)
+        if price is None:
+            price = cg_prices.get(ticker) or await _fetch_crypto_fallback_brl(
+                client, ticker, usd_brl
+            )
+            if price is not None and math.isfinite(price) and price > 0:
+                _crypto_brl_cache.set(ticker, price)
         if price is not None and math.isfinite(price) and price > 0:
             updated.append({"product": pos["product"], "ticker": ticker, "price": price})
         else:
@@ -432,6 +481,11 @@ class MarketService:
         if len(cleaned) < MIN_SEARCH_QUERY_LEN:
             return []
 
+        cache_key = (cleaned.lower(), asset_type.strip().lower())
+        cached_results = _search_cache.get(cache_key)
+        if cached_results is not None:
+            return [dict(item) for item in cached_results]
+
         async def _query(client: httpx.AsyncClient) -> list[dict[str, Any]]:
             try:
                 resp = await client.get(
@@ -472,7 +526,10 @@ class MarketService:
                         "quote_type": qtype,
                     }
                 )
-            return results[:6]
+            top_results = results[:6]
+            if top_results:
+                _search_cache.set(cache_key, [dict(item) for item in top_results])
+            return top_results
 
         if http_client is not None:
             return await _query(http_client)

@@ -21,6 +21,7 @@ from wealth_watcher.services.market_service import (
     _fetch_selic_cdi,
     _fetch_usd_brl,
     _fetch_yahoo_price,
+    clear_market_cache,
 )
 
 pytestmark = pytest.mark.unit
@@ -91,6 +92,7 @@ def test_individual_fetchers_success_and_error_branches() -> None:
         _FakeAsyncClient(lambda _url: _FakeResponse(200, {"USDBRL": {"bid": "5.72"}})),
     )
     assert run_coro(_fetch_usd_brl(client_fx)) == 5.72
+    clear_market_cache()
     assert run_coro(_fetch_usd_brl(client_err)) is None
 
     # Selic/CDI: 200 ok, out-of-range ignored, and HTTP error
@@ -98,6 +100,7 @@ def test_individual_fetchers_success_and_error_branches() -> None:
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "14.25"}]))
     )
     assert run_coro(_fetch_selic_cdi(client_selic)) == 14.15
+    clear_market_cache()
     client_selic_bad = cast(
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "99.0"}]))
     )
@@ -109,6 +112,7 @@ def test_individual_fetchers_success_and_error_branches() -> None:
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "4.83"}]))
     )
     assert run_coro(_fetch_ipca_12m(client_ipca)) == 4.83
+    clear_market_cache()
     client_ipca_bad = cast(
         httpx.AsyncClient, _FakeAsyncClient(lambda _url: _FakeResponse(200, [{"valor": "250.0"}]))
     )
@@ -184,6 +188,7 @@ def test_market_service_sync_online_and_offline(
     assert prices["OBTC3 - ORANJEBTC ON"]["price"] == 11.25
 
     # Offline fallback scenario: all external calls fail gracefully
+    clear_market_cache()
     monkeypatch.setattr(
         market_service.httpx,
         "AsyncClient",
@@ -402,3 +407,88 @@ def test_crypto_coinbase_and_yahoo_usd_fallbacks() -> None:
     assert run_coro(_fetch_crypto_fallback_brl(client, "ADA", 5.5)) == pytest.approx(2.75)
     assert run_coro(_fetch_crypto_fallback_brl(client, "MISSING", 5.5)) is None
     assert run_coro(_fetch_crypto_fallback_brl(client, "MISSING", None)) is None
+
+
+def test_market_service_hot_cache_reuses_quotes_macro_crypto_and_search(
+    isolated_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify 30m hot caches serve repeated quote, macro, crypto, and search calls from RAM."""
+    _ = isolated_db
+    clear_market_cache()
+    calls = {"count": 0}
+
+    routes: dict[str, _FakeResponse] = {
+        "USD-BRL": _FakeResponse(200, {"USDBRL": {"bid": "5.60"}}),
+        "bcdata.sgs.432": _FakeResponse(200, [{"valor": "14.25"}]),
+        "bcdata.sgs.13522": _FakeResponse(200, [{"valor": "4.50"}]),
+        "coingecko": _FakeResponse(200, {"bitcoin": {"brl": 420000.0}}),
+        "finance/search": _FakeResponse(
+            200,
+            {
+                "quotes": [
+                    {
+                        "symbol": "PETR4.SA",
+                        "shortname": "PETROBRAS PN",
+                        "quoteType": "EQUITY",
+                        "exchDisp": "SAO",
+                    }
+                ]
+            },
+        ),
+        "PETR4.SA": _FakeResponse(
+            200, {"chart": {"result": [{"meta": {"regularMarketPrice": 39.0}}]}}
+        ),
+    }
+
+    def handler(url: str) -> _FakeResponse:
+        calls["count"] += 1
+        for needle, resp in routes.items():
+            if needle in url:
+                return resp
+        return _FakeResponse(404)
+
+    fake_client = cast("httpx.AsyncClient", _FakeAsyncClient(handler))
+    svc = MarketService()
+    TransactionRepository().create(
+        {
+            "date": "2026-01-10",
+            "product": "PETR4",
+            "asset_type": "Ação",
+            "operation": "Aplicação",
+            "institution": "Nubank",
+            "unit_price": 35.0,
+            "quantity": 10.0,
+            "total_value": 350.0,
+        }
+    )
+    TransactionRepository().create(
+        {
+            "date": "2026-01-10",
+            "product": "Bitcoin",
+            "asset_type": "Criptomoeda",
+            "operation": "Aplicação",
+            "institution": "Binance",
+            "unit_price": 400000.0,
+            "quantity": 0.1,
+            "total_value": 40000.0,
+        }
+    )
+    monkeypatch.setattr(market_service.httpx, "AsyncClient", lambda: _FakeAsyncClient(handler))
+
+    # First sync + search populates caches
+    rep1 = run_coro(svc.sync_market_prices())
+    assert rep1["updated_count"] == 2
+    s1 = run_coro(svc.search_assets("PETR", "Ação", http_client=fake_client))
+    assert len(s1) == 1
+    first_calls = calls["count"]
+    assert first_calls > 0
+
+    # Second sync + search hits RAM caches with zero new HTTP requests
+    rep2 = run_coro(svc.sync_market_prices())
+    assert rep2["updated_count"] == 2
+    s2 = run_coro(svc.search_assets("PETR", "Ação", http_client=fake_client))
+    assert s2 == s1
+    assert calls["count"] == first_calls
+
+    clear_market_cache()

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import time
 from calendar import monthrange
 from collections import defaultdict
 from collections.abc import Coroutine, Sequence
@@ -15,6 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
+from wealth_watcher.core.cache import HISTORY_CACHE_TTL_SECONDS, DateRangeCache
 from wealth_watcher.models.domain import AssetState, ValidationError
 from wealth_watcher.models.schemas import (
     PortfolioSimulationRequestPayload,
@@ -54,16 +54,17 @@ FALLBACK_CDI_ANNUAL = 10.5
 FALLBACK_IPCA_ANNUAL = 4.5
 LOOKBACK_PADDING_DAYS = 10
 HTTP_TIMEOUT_SECONDS = 10.0
-SIMULATOR_CACHE_TTL_SECONDS = 600.0
+SIMULATOR_CACHE_TTL_SECONDS = HISTORY_CACHE_TTL_SECONDS
 WEIGHT_SUM_TOLERANCE = 0.15
 PORTFOLIO_MODES = frozenset({"simplified", "complete"})
 PORTFOLIO_OPERATIONS = frozenset({"Compra", "Venda"})
 
-_yahoo_history_cache: dict[
-    tuple[str, str, str],
-    tuple[float, tuple[str, list[tuple[str, float, float]]]],
-] = {}
-_bcb_series_cache: dict[tuple[int, str, str], tuple[float, list[tuple[date, float]]]] = {}
+_yahoo_history_cache: DateRangeCache[str, tuple[str, list[tuple[str, float, float]]]] = (
+    DateRangeCache(ttl_seconds=HISTORY_CACHE_TTL_SECONDS, max_size=256)
+)
+_bcb_series_cache: DateRangeCache[int, list[tuple[date, float]]] = DateRangeCache(
+    ttl_seconds=HISTORY_CACHE_TTL_SECONDS, max_size=32
+)
 
 
 def clear_simulator_cache() -> None:
@@ -175,11 +176,13 @@ async def _fetch_yahoo_history(
     safe_symbol = _sanitize_yahoo_symbol(symbol)
     if safe_symbol is None:
         return None
-    cache_key = (safe_symbol, start.isoformat(), end.isoformat())
-    now_ts = time.monotonic()
-    cached = _yahoo_history_cache.get(cache_key)
-    if cached is not None and cached[0] > now_ts:
-        return cached[1]
+    cached = _yahoo_history_cache.get_covering(safe_symbol, start, end)
+    if cached is not None:
+        pad_start_iso = (start - timedelta(days=LOOKBACK_PADDING_DAYS)).isoformat()
+        end_iso = end.isoformat()
+        sliced = [row for row in cached[1] if pad_start_iso <= row[0] <= end_iso]
+        if sliced:
+            return cached[0], sliced
     period1 = int(
         datetime.combine(
             start - timedelta(days=LOOKBACK_PADDING_DAYS),
@@ -235,7 +238,7 @@ async def _fetch_yahoo_history(
         result_tuple: tuple[str, list[tuple[str, float, float]]] | None = None
         if rows:
             result_tuple = (currency, rows)
-            _yahoo_history_cache[cache_key] = (now_ts + SIMULATOR_CACHE_TTL_SECONDS, result_tuple)
+            _yahoo_history_cache.set_range(safe_symbol, start, end, result_tuple)
         return result_tuple
 
 
@@ -246,11 +249,9 @@ async def _fetch_bcb_series(
     end: date,
 ) -> list[tuple[date, float]]:
     """Fetch a historical BCB SGS time series in chunked date windows."""
-    cache_key = (series_id, start.isoformat(), end.isoformat())
-    now_ts = time.monotonic()
-    cached = _bcb_series_cache.get(cache_key)
-    if cached is not None and cached[0] > now_ts:
-        return list(cached[1])
+    cached = _bcb_series_cache.get_covering(series_id, start, end)
+    if cached is not None:
+        return [pair for pair in cached if start <= pair[0] <= end]
     rows: list[tuple[date, float]] = []
     window_start = start
     while window_start <= end:
@@ -280,7 +281,7 @@ async def _fetch_bcb_series(
         window_start = window_end + timedelta(days=1)
     rows.sort(key=lambda pair: pair[0])
     if rows:
-        _bcb_series_cache[cache_key] = (now_ts + SIMULATOR_CACHE_TTL_SECONDS, list(rows))
+        _bcb_series_cache.set_range(series_id, start, end, list(rows))
     return rows
 
 

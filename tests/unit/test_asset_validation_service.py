@@ -101,6 +101,7 @@ def test_market_search_assets_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(crypto_res) == 1
     assert crypto_res[0]["symbol"] == "BTC"
 
+    market_service.clear_market_cache()
     client_404 = cast(httpx.AsyncClient, _FakeClient(lambda _u: _FakeResp(404)))
     assert run_coro(svc.search_assets("PETR", "Ação", http_client=client_404)) == []
 
