@@ -5,6 +5,26 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-11
+
+### Added
+
+- **Recurring Contributions (DCA) in Simulator**: Added optional monthly contribution (`Aporte Mensal — DCA`) support to single-asset and simplified portfolio simulations, replicating the exact monthly cash flow across **CDI** and **Ibovespa** benchmarks for fair comparisons.
+- **Full Portfolio Simulator (`POST /api/simulator/portfolio`)**: Added the **Simular Carteira** sub-tab inside **Simulador** with two modes:
+  - **Simplificada (Alocação %)**: Buy & Hold simulation from a start date, initial deposit, optional monthly DCA, and percentage weights (with live 100% progress bar and *"Distribuir igualmente"* helper).
+  - **Completa (Planilha R$)**: Inline editable spreadsheet of dated `Compra`/`Venda` entries in BRL (auto-calculating quantities from historical prices), consolidated KPIs, `%` vs. `R$` chart (with dashed **Total Aportado** line), benchmarks, final asset breakdown table, and `localStorage` persistence.
+- **Custom Theme-Aware DatePicker**: Added a reusable `DatePicker` component (`DD/MM/AAAA`, quick month/year dropdowns, *"Hoje"* shortcut, viewport-aware positioning) replacing native browser date inputs across the app.
+- **Wealth Watcher Brand Logo**: Created vector SVG icon (`web/public/logo.svg`) and applied it as the browser favicon, sidebar brand icon, and login screen logo.
+
+### Changed
+
+- **Simulator Performance & Caching**: Added a 10-minute in-memory TTL cache for Yahoo Finance and BCB SGS historical series plus concurrent fetching (`asyncio.gather`) to avoid redundant HTTP calls when toggling benchmarks or re-running simulations.
+- **Login Screen Copy**: Simplified login subtitle to *"Carteira Inteligente · Privacidade Total"* and clarified encryption notice copy (*"antes de ir para o banco de dados"*).
+
+### Fixed
+
+- **Duplicate Simulator Request**: Fixed a React effect double-fetch in `SimulatorView` that triggered `POST /api/simulator/simulate` twice whenever a new asset was added.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added
