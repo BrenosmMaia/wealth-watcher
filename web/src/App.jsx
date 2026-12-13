@@ -1,20 +1,11 @@
 import { Plus, RefreshCw, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import AssetDetailDrawer from './components/AssetDetailDrawer';
-import DashboardView from './components/DashboardView';
-import ImportSettingsView from './components/ImportSettingsView';
-import IncomeView from './components/IncomeView';
 import LoginView from './components/LoginView';
-import MacroScenarioView from './components/MacroScenarioView';
-import PerformanceView, { clearPerformanceCache } from './components/PerformanceView';
-import PositionsView from './components/PositionsView';
-import RebalanceView from './components/RebalanceView';
 import Sidebar, { NAV_ITEMS } from './components/Sidebar';
-import SimulatorView from './components/SimulatorView';
-import TransactionModal from './components/TransactionModal';
-import TransactionsView from './components/TransactionsView';
+import { PageSkeleton } from './components/Skeleton';
 import { formatDateBR } from './utils/format';
+import { clearAllTabCaches } from './utils/tabCache';
 import {
   clearVaultKey,
   requestVaultKeyFromTabs,
@@ -26,6 +17,26 @@ import {
   hasPersistedVaultKey,
   restorePersistedVaultKey,
 } from './vaultDeviceStore';
+
+const AssetDetailDrawer = lazy(() => import('./components/AssetDetailDrawer'));
+const DashboardView = lazy(() => import('./components/DashboardView'));
+const ImportSettingsView = lazy(() => import('./components/ImportSettingsView'));
+const IncomeView = lazy(() => import('./components/IncomeView'));
+const MacroScenarioView = lazy(() => import('./components/MacroScenarioView'));
+const PerformanceView = lazy(() => import('./components/PerformanceView'));
+const PositionsView = lazy(() => import('./components/PositionsView'));
+const RebalanceView = lazy(() => import('./components/RebalanceView'));
+const SimulatorView = lazy(() => import('./components/SimulatorView'));
+const TransactionModal = lazy(() => import('./components/TransactionModal'));
+const TransactionsView = lazy(() => import('./components/TransactionsView'));
+
+const VALID_TAB_IDS = new Set(NAV_ITEMS.map((item) => item.id));
+
+function readTabFromHash() {
+  if (typeof window === 'undefined') return 'dashboard';
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  return VALID_TAB_IDS.has(raw) ? raw : 'dashboard';
+}
 
 const AUTO_SYNC_STALE_MS = 30 * 60 * 1000;
 
@@ -51,11 +62,7 @@ function DashboardStatusCard({ error, onRetry }) {
       </div>
     );
   }
-  return (
-    <div className="card" style={{ textAlign: 'center', padding: 64, color: 'var(--text-muted)' }}>
-      Carregando sua carteira...
-    </div>
-  );
+  return <PageSkeleton variant="dashboard" />;
 }
 
 function getSyncNotice(res) {
@@ -145,7 +152,14 @@ function TabContent({
     case 'simulator':
       return <SimulatorView hideValues={hideValues} notify={notify} />;
     case 'macro':
-      return <MacroScenarioView hideValues={hideValues} onNavigate={onNavigate} notify={notify} />;
+      return (
+        <MacroScenarioView
+          hideValues={hideValues}
+          refreshKey={refreshKey}
+          onNavigate={onNavigate}
+          notify={notify}
+        />
+      );
     case 'settings':
       return (
         <ImportSettingsView
@@ -163,14 +177,14 @@ function TabContent({
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState(readTabFromHash);
   const [dashboard, setDashboard] = useState(null);
   const [dashboardError, setDashboardError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [theme, setTheme] = useState(() => localStorage.getItem('ww_theme') || 'light');
-  const [hideValues, setHideValues] = useState(false);
+  const [hideValues, setHideValues] = useState(() => localStorage.getItem('ww_privacy') === '1');
 
   const [selectedAsset, setSelectedAsset] = useState(null);
   const [positionFilter, setPositionFilter] = useState({ category: 'all', subcategory: 'all' });
@@ -183,10 +197,34 @@ export default function App() {
   const [loginInitialMode, setLoginInitialMode] = useState('login');
   const autoSyncedRef = useRef(false);
 
+  const navigateTab = useCallback((tab) => {
+    const target = VALID_TAB_IDS.has(tab) ? tab : 'dashboard';
+    setActiveTab(target);
+    if (typeof window !== 'undefined' && window.location.hash !== `#${target}`) {
+      window.location.hash = target;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setActiveTab(readTabFromHash());
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('ww_theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#090d16' : '#f4f6fb');
+    }
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('ww_privacy', hideValues ? '1' : '0');
+  }, [hideValues]);
 
   const notify = useCallback((message, type = 'success') => {
     setToast({ message, type });
@@ -274,7 +312,7 @@ export default function App() {
       onRemoteLogout: () => {
         clearPersistedVaultKey();
         autoSyncedRef.current = false;
-        clearPerformanceCache();
+        clearAllTabCaches();
         setDashboard(null);
         setDashboardError(null);
         setSelectedAsset(null);
@@ -302,9 +340,8 @@ export default function App() {
   const handleAuthenticated = useCallback(
     async (session) => {
       autoSyncedRef.current = false;
-      clearPerformanceCache();
+      clearAllTabCaches();
       setAuthState(session);
-      setActiveTab('dashboard');
       setSelectedAsset(null);
       setLoading(true);
       await loadDashboard();
@@ -319,7 +356,7 @@ export default function App() {
       // ignore
     }
     autoSyncedRef.current = false;
-    clearPerformanceCache();
+    clearAllTabCaches();
     setLoginInitialMode(nextMode);
     setDashboard(null);
     setDashboardError(null);
@@ -409,7 +446,7 @@ export default function App() {
         subcategory: filter?.subcategory || 'all',
       });
     }
-    setActiveTab('positions');
+    navigateTab('positions');
   };
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
@@ -453,7 +490,7 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={(tab) => {
           if (tab !== 'positions') setPositionFilter({ category: 'all', subcategory: 'all' });
-          setActiveTab(tab);
+          navigateTab(tab);
         }}
         summary={dashboard?.summary}
         privacy={hideValues}
@@ -527,47 +564,69 @@ export default function App() {
               }}
             />
           ) : (
-            <TabContent
-              activeTab={activeTab}
-              dashboard={dashboard}
-              hideValues={hideValues}
-              positionFilter={positionFilter}
-              refreshKey={refreshKey}
-              syncingQuotes={syncingQuotes}
-              lastSyncResult={lastSyncResult}
-              isAdmin={Boolean(authState?.is_admin)}
-              onSelectAsset={setSelectedAsset}
-              onFilterByClass={handleFilterByClass}
-              onNavigate={setActiveTab}
-              onRefresh={handleRefresh}
-              onSyncQuotes={handleSyncQuotes}
-              onOpenTxModal={(tx, suggestions) => setTxModalState({ open: true, tx, suggestions })}
-              notify={notify}
-            />
+            <Suspense
+              fallback={
+                <PageSkeleton
+                  variant={
+                    activeTab === 'macro'
+                      ? 'macro'
+                      : activeTab === 'transactions'
+                        ? 'table'
+                        : 'dashboard'
+                  }
+                />
+              }
+            >
+              <TabContent
+                activeTab={activeTab}
+                dashboard={dashboard}
+                hideValues={hideValues}
+                positionFilter={positionFilter}
+                refreshKey={refreshKey}
+                syncingQuotes={syncingQuotes}
+                lastSyncResult={lastSyncResult}
+                isAdmin={Boolean(authState?.is_admin)}
+                onSelectAsset={setSelectedAsset}
+                onFilterByClass={handleFilterByClass}
+                onNavigate={navigateTab}
+                onRefresh={handleRefresh}
+                onSyncQuotes={handleSyncQuotes}
+                onOpenTxModal={(tx, suggestions) =>
+                  setTxModalState({ open: true, tx, suggestions })
+                }
+                notify={notify}
+              />
+            </Suspense>
           )}
         </div>
       </main>
 
-      <AssetDetailDrawer
-        product={selectedAsset}
-        hideValues={hideValues}
-        onClose={() => setSelectedAsset(null)}
-        onRenamed={(newProduct) => {
-          setSelectedAsset(newProduct);
-          handleRefresh();
-        }}
-        notify={notify}
-      />
+      {selectedAsset && (
+        <Suspense fallback={null}>
+          <AssetDetailDrawer
+            product={selectedAsset}
+            hideValues={hideValues}
+            onClose={() => setSelectedAsset(null)}
+            onRenamed={(newProduct) => {
+              setSelectedAsset(newProduct);
+              handleRefresh();
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
 
       {txModalState.open && (
-        <TransactionModal
-          initialTx={txModalState.tx}
-          suggestions={txModalState.suggestions || defaultSuggestions}
-          onClose={() => setTxModalState({ open: false, tx: null, suggestions: null })}
-          onSave={handleSaveTransaction}
-          onRefresh={handleRefresh}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <TransactionModal
+            initialTx={txModalState.tx}
+            suggestions={txModalState.suggestions || defaultSuggestions}
+            onClose={() => setTxModalState({ open: false, tx: null, suggestions: null })}
+            onSave={handleSaveTransaction}
+            onRefresh={handleRefresh}
+            notify={notify}
+          />
+        </Suspense>
       )}
 
       {toast && (

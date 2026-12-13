@@ -293,6 +293,7 @@ def test_create_app_lifespan_and_spa_serving(
     (fake_dist / "index.html").write_text(
         "<html><body>Wealth Watcher</body></html>", encoding="utf-8"
     )
+    (fake_dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
     (fake_dist / "robots.txt").write_text("User-agent: *", encoding="utf-8")
     monkeypatch.setattr(main_module, "FRONTEND_DIST", fake_dist)
 
@@ -302,7 +303,14 @@ def test_create_app_lifespan_and_spa_serving(
     assert any(e["type"] == "lifespan.startup.complete" for e in events)
     assert any(e["type"] == "lifespan.shutdown.complete" for e in events)
 
-    assert client.request("GET", "/").status_code == 200
+    root_resp = client.request("GET", "/")
+    assert root_resp.status_code == 200
+    assert root_resp.headers["cache-control"] == "no-cache"
+    asset_resp = client.request("GET", "/assets/app.js")
+    assert asset_resp.status_code == 200
+    assert asset_resp.headers["cache-control"] == "public, max-age=31536000, immutable"
+    health_resp = client.request("GET", "/api/health")
+    assert health_resp.headers["cache-control"] == "no-store"
     assert "Wealth Watcher" in client.request("GET", "/positions").text
     assert client.request("GET", "/robots.txt").text == "User-agent: *"
     assert client.request("GET", "/api/does-not-exist").status_code == 404

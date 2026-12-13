@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette import concurrency
 from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -171,6 +172,14 @@ def _extract_cookie(headers: Headers, name: str) -> str | None:
     return morsel.value if morsel is not None else None
 
 
+def _cache_control_for_path(path: str) -> bytes:
+    if path.startswith("/assets/"):
+        return b"public, max-age=31536000, immutable"
+    if path.startswith("/api/"):
+        return b"no-store"
+    return b"no-cache"
+
+
 class SecurityMiddleware:
     """Pure ASGI middleware enforcing opaque session auth, vault lock, CSRF, and headers."""
 
@@ -206,6 +215,8 @@ class SecurityMiddleware:
                 for key, value in SECURITY_HEADERS:
                     if key not in existing_keys:
                         raw_headers.append((key, value))
+                if b"cache-control" not in existing_keys:
+                    raw_headers.append((b"cache-control", _cache_control_for_path(path)))
                 if clear_stale_session_cookie and not any(
                     k.lower() == b"set-cookie" and v.startswith(b"ww_session=")
                     for k, v in raw_headers
@@ -358,6 +369,7 @@ def create_app() -> FastAPI:
     # through the Vite ``/api`` proxy in development. SecurityMiddleware enforces CSRF headers,
     # opaque session auth, per-request vault key checks, rate limits, and defensive headers;
     # TrustedHostMiddleware blocks DNS rebinding.
+    application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.add_middleware(SecurityMiddleware)
     application.add_middleware(
         TrustedHostMiddleware,

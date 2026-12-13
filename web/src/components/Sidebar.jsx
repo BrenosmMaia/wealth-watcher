@@ -10,10 +10,13 @@ import {
   LineChart,
   LogOut,
   Moon,
+  MoreHorizontal,
   Scale,
   Settings,
   Sun,
+  X,
 } from 'lucide-react';
+import { useState } from 'react';
 import { formatBRL, formatPct } from '../utils/format.js';
 
 export const NAV_ITEMS = [
@@ -28,6 +31,8 @@ export const NAV_ITEMS = [
   { id: 'settings', label: 'Importar & Ajustes', short: 'Ajustes', icon: Settings },
 ];
 
+const MOBILE_PRIMARY_IDS = new Set(['dashboard', 'performance', 'positions', 'transactions']);
+
 export default function Sidebar({
   activeTab,
   onSelectTab,
@@ -39,7 +44,16 @@ export default function Sidebar({
   session,
   onLogout,
 }) {
+  const [moreOpen, setMoreOpen] = useState(false);
   const isPositive = (summary?.total_return_pct || 0) >= 0;
+  const mobilePrimary = NAV_ITEMS.filter((item) => MOBILE_PRIMARY_IDS.has(item.id));
+  const mobileSecondary = NAV_ITEMS.filter((item) => !MOBILE_PRIMARY_IDS.has(item.id));
+  const isSecondaryActive = mobileSecondary.some((item) => item.id === activeTab);
+
+  const handleMobileSelect = (id) => {
+    setMoreOpen(false);
+    onSelectTab(id);
+  };
 
   return (
     <>
@@ -149,21 +163,100 @@ export default function Sidebar({
         </div>
       </aside>
 
+      {moreOpen && (
+        <div className="mobile-more-backdrop">
+          <button
+            type="button"
+            className="mobile-more-dismiss"
+            aria-label="Fechar menu"
+            onClick={() => setMoreOpen(false)}
+          />
+          <div
+            className="mobile-more-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mais opções"
+          >
+            <div className="mobile-more-header">
+              <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>Navegação & Opções</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setMoreOpen(false)}
+                aria-label="Fechar menu"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="mobile-more-grid">
+              {mobileSecondary.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`mobile-more-item ${activeTab === item.id ? 'active' : ''}`}
+                    onClick={() => handleMobileSelect(item.id)}
+                  >
+                    <Icon size={18} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mobile-more-actions">
+              <button type="button" className="btn btn-sm" onClick={onTogglePrivacy}>
+                {privacy ? <EyeOff size={15} /> : <Eye size={15} />}
+                <span>{privacy ? 'Oculto' : 'Valores'}</span>
+              </button>
+              <button type="button" className="btn btn-sm" onClick={onToggleTheme}>
+                {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+                <span>{theme === 'dark' ? 'Claro' : 'Escuro'}</span>
+              </button>
+              {session && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onLogout();
+                  }}
+                >
+                  <LogOut size={15} />
+                  <span>Sair</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <nav className="mobile-nav">
-        {NAV_ITEMS.map((item) => {
+        {mobilePrimary.map((item) => {
           const Icon = item.icon;
           return (
             <button
               key={item.id}
               type="button"
               className={activeTab === item.id ? 'active' : ''}
-              onClick={() => onSelectTab(item.id)}
+              onClick={() => handleMobileSelect(item.id)}
             >
               <Icon size={18} />
               <span>{item.short}</span>
             </button>
           );
         })}
+        <button
+          type="button"
+          className={moreOpen || isSecondaryActive ? 'active' : ''}
+          onClick={() => setMoreOpen((v) => !v)}
+          aria-expanded={moreOpen}
+        >
+          <MoreHorizontal size={18} />
+          <span>Mais</span>
+        </button>
       </nav>
     </>
   );

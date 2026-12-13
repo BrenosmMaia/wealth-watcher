@@ -1,0 +1,20 @@
+{
+  "name": "Wealth Watcher — Gestão Inteligente de Carteira",
+  "short_name": "Wealth Watcher",
+  "description": "Acompanhamento de carteira de investimentos com cofre criptografado.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090d16",
+  "theme_color": "#4f46e5",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

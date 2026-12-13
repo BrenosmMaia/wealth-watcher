@@ -12,19 +12,43 @@ import {
 } from 'recharts';
 import { api } from '../api';
 import { formatBRL, formatPct } from '../utils/format';
+import { clearTabCachePrefix, getTabCache, setTabCache } from '../utils/tabCache';
+import { PageSkeleton } from './Skeleton';
 
 const DEPOSIT_PRESETS = [1000, 2500, 5000, 10000, 20000];
 
 export default function RebalanceView({ hideValues, refreshKey, notify }) {
   const [deposit, setDeposit] = useState(5000);
-  const [data, setData] = useState(null);
-  const [draftTargets, setDraftTargets] = useState({});
+  const initialCache = getTabCache(`rebalance:${refreshKey}:5000`);
+  const [data, setData] = useState(() => initialCache || null);
+  const [draftTargets, setDraftTargets] = useState(() => {
+    const map = {};
+    (initialCache?.items || []).forEach((item) => {
+      map[item.asset_type] = item.target_pct;
+    });
+    return map;
+  });
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(
-    async (amount) => {
+    async (amount, { bypassCache = false } = {}) => {
+      const normalized = Number(amount) || 0;
+      const cacheKey = `rebalance:${refreshKey}:${normalized}`;
+      if (!bypassCache) {
+        const cached = getTabCache(cacheKey);
+        if (cached) {
+          setData(cached);
+          const map = {};
+          (cached.items || []).forEach((item) => {
+            map[item.asset_type] = item.target_pct;
+          });
+          setDraftTargets(map);
+          return;
+        }
+      }
       try {
-        const res = await api.getRebalance(Number(amount) || 0);
+        const res = await api.getRebalance(normalized);
+        setTabCache(cacheKey, res);
         setData(res);
         const map = {};
         (res.items || []).forEach((item) => {
@@ -35,11 +59,15 @@ export default function RebalanceView({ hideValues, refreshKey, notify }) {
         notify(err.message, 'error');
       }
     },
-    [notify]
+    [notify, refreshKey]
   );
 
   useEffect(() => {
-    void refreshKey;
+    const cacheKey = `rebalance:${refreshKey}:${Number(deposit) || 0}`;
+    if (getTabCache(cacheKey)) {
+      load(deposit);
+      return undefined;
+    }
     const t = setTimeout(() => load(deposit), 180);
     return () => clearTimeout(t);
   }, [deposit, load, refreshKey]);
@@ -66,7 +94,8 @@ export default function RebalanceView({ hideValues, refreshKey, notify }) {
         target_pct: Number(target_pct) || 0,
       }));
       await api.saveRebalanceTargets(targets);
-      await load(deposit);
+      clearTabCachePrefix('rebalance:');
+      await load(deposit, { bypassCache: true });
       notify('Metas de alocação salvas!', 'success');
     } catch (err) {
       notify(err.message, 'error');
@@ -76,14 +105,7 @@ export default function RebalanceView({ hideValues, refreshKey, notify }) {
   };
 
   if (!data) {
-    return (
-      <div
-        className="card"
-        style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}
-      >
-        Calculando rebalanceamento...
-      </div>
-    );
+    return <PageSkeleton variant="dashboard" />;
   }
 
   const chartData = data.items.map((item) => ({
