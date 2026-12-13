@@ -319,4 +319,7 @@ export const api = {
 
   getAssetReturnHistory: (product) =>
     request(`/simulator/asset-history?product=${encodeURIComponent(product)}`),
+
+  getMacroScenario: (forceRefresh = false) =>
+    request(`/macro/scenario${forceRefresh ? '?force_refresh=true' : ''}`),
 };

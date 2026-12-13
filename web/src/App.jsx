@@ -6,6 +6,7 @@ import DashboardView from './components/DashboardView';
 import ImportSettingsView from './components/ImportSettingsView';
 import IncomeView from './components/IncomeView';
 import LoginView from './components/LoginView';
+import MacroScenarioView from './components/MacroScenarioView';
 import PerformanceView, { clearPerformanceCache } from './components/PerformanceView';
 import PositionsView from './components/PositionsView';
 import RebalanceView from './components/RebalanceView';
@@ -143,6 +144,8 @@ function TabContent({
       return <IncomeView data={dashboard} hideValues={hideValues} onSelectAsset={onSelectAsset} />;
     case 'simulator':
       return <SimulatorView hideValues={hideValues} notify={notify} />;
+    case 'macro':
+      return <MacroScenarioView hideValues={hideValues} onNavigate={onNavigate} notify={notify} />;
     case 'settings':
       return (
         <ImportSettingsView

@@ -5,6 +5,17 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- **Cenário Macro Tab (`GET /api/macro/scenario`, `services/macro_service.py`, `web/src/components/MacroScenarioView.jsx`)**: New macroeconomic forecast hub consolidating:
+  - **Boletim Focus (BCB Olinda API)**: Annual median forecasts for **IPCA**, **Selic**, **PIB Total**, and **Câmbio** across 4 years with 1-week and 4-week trend indicators, **Mercado Geral vs. Top 5** toggle, meeting-by-meeting Selic fan chart (min/max dispersion band + median), and weekly Focus evolution chart.
+  - **COPOM & FED Thermometers**: Implicit rate-decision probability bars (*Manter* / *Subir* / *Reduzir*) for the next **COPOM** meeting (derived from BCB Focus meeting distribution, matched to the next upcoming meeting date) and the next **FOMC** meeting (computed with the CME FedWatch formula from CBOT `ZQ` Fed Funds Futures + NY Fed official EFFR API).
+  - **US Yield Curve & Macro Calendar**: Maturity-scaled US Treasury yield curve (`3M`, `5Y`, `10Y`, `30Y`) with `10Y − 3M` slope indicator, Brazil × US interest-rate spread, and upcoming COPOM & FOMC decision countdowns.
+  - **Portfolio Macro Exposure & Sensitivity**: Classifies open portfolio positions into 5 macro factors (**Pós-fixado**, **IPCA+**, **Prefixado**, **Dólar & Exterior**, **Renda Variável BR**) and estimates annual/monthly post-fixed income sensitivity to the Focus Selic projection.
+  - **Resilient Caching & Partial-Failure Fallback**: Dedicated in-memory TTL caches (6h for Focus, 30m for complete market rates, 60s on partial failures), transparent fallback to Focus reference Selic when BCB SGS is temporarily unavailable (`503`), manual refresh (`force_refresh=true`), and explicit warning banners.
+
 ## [1.0.2] - 2026-12-12
 
 ### Added
