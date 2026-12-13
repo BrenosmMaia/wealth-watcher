@@ -15,7 +15,8 @@ dist/
 htmlcov/
 coverage.xml
 
-# Local SQLite database & personal statements
+# Local notes, scripts & personal statements
+/local/
 data/*.db
 data/*.db-wal
 data/*.db-shm

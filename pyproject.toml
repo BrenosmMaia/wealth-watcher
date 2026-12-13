@@ -7,7 +7,7 @@ packages = ["src/wealth_watcher"]
 
 [project]
 name = "wealth-watcher"
-version = "1.0.2"
+version = "1.1.0"
 description = "Webapp de acompanhamento de carteira de investimentos"
 requires-python = ">=3.12"
 dependencies = [
