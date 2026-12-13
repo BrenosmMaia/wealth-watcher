@@ -26,6 +26,8 @@ import {
 } from 'recharts';
 import { api } from '../api';
 import { formatBRL, formatDateBR } from '../utils/format';
+import { getTabCache, setTabCache } from '../utils/tabCache';
+import { PageSkeleton } from './Skeleton';
 
 const INDICATOR_META = {
   IPCA: { label: 'IPCA (% a.a.)', suffix: '%' },
@@ -766,19 +768,30 @@ function TreasuriesAndCalendar({ treasuries, calendar }) {
   );
 }
 
-export default function MacroScenarioView({ hideValues, onNavigate, notify }) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+export default function MacroScenarioView({ hideValues, refreshKey = 0, onNavigate, notify }) {
+  const cacheKey = `macro:${refreshKey}`;
+  const cachedInitial = getTabCache(cacheKey);
+  const [data, setData] = useState(() => cachedInitial || null);
+  const [loading, setLoading] = useState(() => !cachedInitial);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   const loadScenario = useCallback(
     async (forceRefresh = false) => {
+      if (!forceRefresh) {
+        const cached = getTabCache(cacheKey);
+        if (cached) {
+          setData(cached);
+          setLoading(false);
+          return;
+        }
+      }
       if (forceRefresh) setRefreshing(true);
       else setLoading(true);
       setError('');
       try {
         const res = await api.getMacroScenario(forceRefresh);
+        setTabCache(cacheKey, res);
         setData(res);
         if (forceRefresh) {
           notify?.('Cenário Macro atualizado com dados mais recentes!', 'success');
@@ -793,7 +806,7 @@ export default function MacroScenarioView({ hideValues, onNavigate, notify }) {
         setRefreshing(false);
       }
     },
-    [notify]
+    [cacheKey, notify]
   );
 
   useEffect(() => {
@@ -801,14 +814,7 @@ export default function MacroScenarioView({ hideValues, onNavigate, notify }) {
   }, [loadScenario]);
 
   if (loading && !data) {
-    return (
-      <div
-        className="card"
-        style={{ textAlign: 'center', padding: 56, color: 'var(--text-muted)' }}
-      >
-        Consultando Boletim Focus, NY Fed e curvas de juros…
-      </div>
-    );
+    return <PageSkeleton variant="macro" />;
   }
 
   if (error && !data) {

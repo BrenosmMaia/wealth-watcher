@@ -5,6 +5,20 @@ All notable changes to **Wealth Watcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-13
+
+### Added
+
+- **Installable PWA (`web/public/manifest.webmanifest`, `web/public/sw.js`, `web/index.html`)**: Added Web App Manifest, dynamic light/dark `theme-color`, Apple web-app meta tags, and a minimalist Service Worker that caches only immutable `/assets/*` bundles (never `/api/*`).
+- **Mobile Bottom-Sheet Navigation (`web/src/components/Sidebar.jsx`)**: Grouped mobile bottom navigation into the 4 primary tabs plus a **"Mais"** drawer containing secondary tabs (including *Cenário Macro*, *Simulador*, and *Ajustes*) and quick Privacy/Theme/Logout controls.
+- **URL Hash Tab Sync & Persisted Privacy Mode (`web/src/App.jsx`)**: Synced the active tab with `window.location.hash` (preserving the current tab across page reloads and enabling browser Back/Forward navigation) and persisted the privacy toggle (`ww_privacy`) in `localStorage`.
+- **Skeleton Loaders & Unified In-Memory Tab Cache (`web/src/components/Skeleton.jsx`, `web/src/utils/tabCache.js`)**: Replaced plain loading messages with shimmer skeletons and added a shared in-memory tab cache across *Rentabilidade*, *Cenário Macro*, *Rebalanceamento*, and *Lançamentos* (cleared on logout/account switch).
+
+### Changed
+
+- **Frontend Code-Splitting (`web/src/App.jsx`, `web/vite.config.js`)**: Lazy-loaded all main tab views and modals via `React.lazy` + `Suspense` and split `recharts` and `lucide-react` into separate vendor chunks, cutting the initial JS entry bundle from ~900 kB to ~79 kB (~27 kB gzip).
+- **HTTP GZip Compression & Asset Caching (`src/wealth_watcher/main.py`)**: Enabled `GZipMiddleware` (`minimum_size=1000`) and explicit `Cache-Control` policies (`public, max-age=31536000, immutable` for `/assets/*`, `no-store` for `/api/*`, `no-cache` for SPA HTML/SW).
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

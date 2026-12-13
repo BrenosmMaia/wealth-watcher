@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { api } from '../api';
 import { formatPct } from '../utils/format';
+import { clearTabCachePrefix, getTabCache, setTabCache } from '../utils/tabCache';
 
 const PRESET_PERIODS = [
   { id: 'all', label: 'Desde o início' },
@@ -224,19 +225,13 @@ function ReturnBarChartCard({
   );
 }
 
-const performanceCache = new Map();
-
-export function clearPerformanceCache() {
-  performanceCache.clear();
-}
-
 export default function PerformanceView({ refreshKey }) {
   const [period, setPeriod] = useState('all');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
-  const cacheKey = `${refreshKey}:${period}:${period === 'custom' ? `${customFrom}:${customTo}` : ''}`;
-  const [data, setData] = useState(() => performanceCache.get(cacheKey) || null);
-  const [loading, setLoading] = useState(() => !performanceCache.has(cacheKey));
+  const cacheKey = `perf:${refreshKey}:${period}:${period === 'custom' ? `${customFrom}:${customTo}` : ''}`;
+  const [data, setData] = useState(() => getTabCache(cacheKey) || null);
+  const [loading, setLoading] = useState(() => !getTabCache(cacheKey));
   const [error, setError] = useState(null);
   const [visibleSeries, setVisibleSeries] = useState({
     portfolio: true,
@@ -250,8 +245,8 @@ export default function PerformanceView({ refreshKey }) {
 
   const loadPerformance = useCallback(async () => {
     const rangeKey = period === 'custom' ? `${customFrom}:${customTo}` : '';
-    const key = `${refreshKey}:${period}:${rangeKey}`;
-    const cached = performanceCache.get(key);
+    const key = `perf:${refreshKey}:${period}:${rangeKey}`;
+    const cached = getTabCache(key);
     if (cached) {
       setData(cached);
       setError(null);
@@ -265,12 +260,8 @@ export default function PerformanceView({ refreshKey }) {
         period,
         period === 'custom' ? { dateFrom: customFrom, dateTo: customTo } : {}
       );
-      for (const existingKey of performanceCache.keys()) {
-        if (!existingKey.startsWith(`${refreshKey}:`)) {
-          performanceCache.delete(existingKey);
-        }
-      }
-      performanceCache.set(key, res);
+      clearTabCachePrefix('perf:');
+      setTabCache(key, res);
       setData(res);
     } catch (err) {
       setError(err.message);

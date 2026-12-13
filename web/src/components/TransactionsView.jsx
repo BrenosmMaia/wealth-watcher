@@ -2,6 +2,7 @@ import { Download, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { formatBRL, formatDateBR, formatQty, getOperationBadgeClass } from '../utils/format';
+import { getTabCache, setTabCache } from '../utils/tabCache';
 import DatePicker from './DatePicker';
 
 export default function TransactionsView({
@@ -13,14 +14,6 @@ export default function TransactionsView({
   refreshKey,
   notify,
 }) {
-  const [rows, setRows] = useState([]);
-  const [filtersMeta, setFiltersMeta] = useState({
-    asset_types: [],
-    institutions: [],
-    products: [],
-  });
-  const [loading, setLoading] = useState(true);
-
   const [search, setSearch] = useState('');
   const [assetType, setAssetType] = useState('all');
   const [institution, setInstitution] = useState('all');
@@ -28,7 +21,22 @@ export default function TransactionsView({
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
+  const txCacheKey = `tx:${refreshKey}:${search}:${assetType}:${institution}:${operation}:${dateFrom}:${dateTo}`;
+  const cachedInitial = getTabCache(txCacheKey);
+  const [rows, setRows] = useState(() => cachedInitial?.transactions || []);
+  const [filtersMeta, setFiltersMeta] = useState(
+    () => cachedInitial?.filters || { asset_types: [], institutions: [], products: [] }
+  );
+  const [loading, setLoading] = useState(() => !cachedInitial);
+
   const load = useCallback(async () => {
+    const cached = getTabCache(txCacheKey);
+    if (cached) {
+      setRows(cached.transactions || []);
+      setFiltersMeta(cached.filters || { asset_types: [], institutions: [], products: [] });
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.getTransactions({
@@ -39,6 +47,7 @@ export default function TransactionsView({
         date_from: dateFrom,
         date_to: dateTo,
       });
+      setTabCache(txCacheKey, res);
       setRows(res.transactions || []);
       setFiltersMeta(res.filters || { asset_types: [], institutions: [], products: [] });
     } catch (err) {
@@ -46,13 +55,16 @@ export default function TransactionsView({
     } finally {
       setLoading(false);
     }
-  }, [search, assetType, institution, operation, dateFrom, dateTo, notify]);
+  }, [txCacheKey, search, assetType, institution, operation, dateFrom, dateTo, notify]);
 
   useEffect(() => {
-    void refreshKey;
+    if (getTabCache(txCacheKey)) {
+      load();
+      return undefined;
+    }
     const timer = setTimeout(load, 150);
     return () => clearTimeout(timer);
-  }, [load, refreshKey]);
+  }, [load, txCacheKey]);
 
   const totals = useMemo(() => {
     return rows.reduce(
