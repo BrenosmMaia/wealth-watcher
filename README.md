@@ -71,3 +71,7 @@ docker compose up -d --build
 Open **http://localhost:8000** and click **"Entrar como convidado"** to explore the demo portfolio immediately.
 
 For local development setup, database commands, testing pyramid, and engineering guidelines, see [AGENTS.md](AGENTS.md) and [.env.example](.env.example).
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
